@@ -1,0 +1,21 @@
+# One-time issue evidence and disposition; remove after this push.
+name: Record native issue evidence
+on:
+  push:
+    branches: [arena/0359bf1c-archx-rl]
+permissions:
+  issues: write
+jobs:
+  evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Record and close tested Windows scope
+        run: |
+          gh issue close 4 --reason completed --comment 'The explicit implementation and test checklist is met for the opt-in research builds in PR #44; the PR is still open and these changes are not yet in main. The reviewed code includes the collector, per-user fallback, CLI and Python/Node bindings. Windows Server x64 native, malformed firmware, contention, standard-user and downloaded-artifact checks passed in https://github.com/archnemix/Archx-RL/actions/runs/46933480831. Windows 11 ARM64 native and x64-emulated builds, standard-user checks and downloaded artifacts passed in https://github.com/archnemix/Archx-RL/actions/runs/46986109387. The x64 job on ARM is emulated, not native Windows 11 x64 evidence. Detailed acceptance review: https://github.com/archnemix/Archx-RL/blob/ff4645f/Docs/Research/Native-Issue-Final-Review.md. These builds remain experimental and do not constitute a supported production port, physical-device certification, or a release.'
+      - name: Record and close tested macOS scope
+        run: |
+          gh issue close 5 --reason completed --comment 'The explicit implementation and test checklist is met for the opt-in research builds in PR #44; the PR is still open and these changes are not yet in main. Native macOS 15 ARM64 and Intel builds, CLI, Python/Node bindings, safe unavailable signals, permission/ownership tests and independently downloaded artifact loading passed in https://github.com/archnemix/Archx-RL/actions/runs/46933480831. Privacy and distribution restrictions are reviewed in https://github.com/archnemix/Archx-RL/blob/ff4645f/Docs/Research/Native-Issue-Final-Review.md and its linked guidance; this is not approval for a particular distribution or purpose. The builds remain experimental, and the tests do not establish physical-device, sandbox or App Store support.'
