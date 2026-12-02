@@ -1,0 +1,18 @@
+# One-time owner-directed issue disposition; remove after execution.
+name: Close unfunded distributed milestone
+on:
+  push:
+    branches: [arena/0359bf1c-archx-rl]
+permissions:
+  issues: write
+jobs:
+  close:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Close issue 17 as not planned
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh issue close 17 --reason 'not planned' --comment 'Closing as not planned at the project owner’s request: the separately specified and funded distributed-enforcement milestone cannot currently be funded or completed. PostgreSQL work is experimental research, not a supported distributed backend; partition, failover and other acceptance criteria remain unmet. The issue may be reopened if scope and funding become available.'

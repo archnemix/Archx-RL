@@ -72,6 +72,21 @@ class NativeSurveyTests(unittest.TestCase):
             modified=dict(sample, **{field:value})
             self.assertNotEqual(self.invoke('windows-standard',json.dumps(modified)).returncode,0)
 
+    def test_elevated_and_macos_privileges_are_enforced(self):
+        win={'schema_version':2,'platform':'windows','architecture':'arm64','privilege':'elevated',
+             'admin_enabled':'yes','firmware':'ok','signals':{'product_uuid':'present','system_serial':'present',
+             'board_serial':'present','machine_guid_metadata':'string_type_only'}}
+        self.assertEqual(self.invoke('windows-elevated',json.dumps(win)).returncode,0)
+        for field, value in [('privilege','not_elevated'),('privilege','unknown'),('admin_enabled','no'),('admin_enabled','unknown')]:
+            self.assertNotEqual(self.invoke('windows-elevated',json.dumps(dict(win, **{field:value}))).returncode,0)
+        mac={'schema_version':1,'platform':'macos','architecture':'arm64','privilege':'root',
+             'platform_service':'found','signals':{'platform_uuid_property':'string_type_only','platform_serial_property':'string_type_only'}}
+        self.assertEqual(self.invoke('macos-root',json.dumps(mac)).returncode,0)
+        self.assertNotEqual(self.invoke('macos-nonroot',json.dumps(mac)).returncode,0)
+        mac['privilege']='nonroot'
+        self.assertEqual(self.invoke('macos-nonroot',json.dumps(mac)).returncode,0)
+        self.assertNotEqual(self.invoke('macos-root',json.dumps(mac)).returncode,0)
+
     def test_duplicate_fields_and_inconsistent_status_rejected(self):
         result=self.invoke('macos','{"platform":"macos","platform":"PRIVATE_MARKER"}')
         self.assertNotEqual(result.returncode,0);self.assertNotIn('PRIVATE_MARKER',result.stdout+result.stderr)
