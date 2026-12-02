@@ -21,7 +21,11 @@ int main(void) {
   CHECK(strcmp(out, "00112233-4455-6677-8899-aabbccddeeff") == 0);
   CHECK(RegSetValueExW(key, L"fixture", 0, REG_BINARY, (const BYTE *)good, sizeof good) == ERROR_SUCCESS);
   CHECK(ax_windows_read_guid_key(key, L"fixture", out) == AX_SIGNAL_INVALID && out[0] == 0);
-  CHECK(RegSetValueExW(key, L"fixture", 0, REG_SZ, (const BYTE *)good, sizeof good - sizeof(wchar_t)) == ERROR_SUCCESS);
+  /* RegSetValueExW may add a terminator if one follows the specified data. */
+  wchar_t not_terminated[37];
+  memcpy(not_terminated, good, sizeof not_terminated);
+  not_terminated[36] = L'x';
+  CHECK(RegSetValueExW(key, L"fixture", 0, REG_SZ, (const BYTE *)not_terminated, 36 * sizeof(wchar_t)) == ERROR_SUCCESS);
   CHECK(ax_windows_read_guid_key(key, L"fixture", out) == AX_SIGNAL_INVALID && out[0] == 0);
   const wchar_t zero[] = L"00000000-0000-0000-0000-000000000000";
   CHECK(RegSetValueExW(key, L"fixture", 0, REG_SZ, (const BYTE *)zero, sizeof zero) == ERROR_SUCCESS);
