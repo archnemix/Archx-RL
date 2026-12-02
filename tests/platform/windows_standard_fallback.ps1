@@ -40,7 +40,7 @@ try {
     Copy-Item 'build/native-relocated/bin/archx.dll' (Join-Path $folder 'archx.dll')
     $data = Join-Path $folder 'data'
     New-Item -ItemType Directory -Path $data | Out-Null
-    function Invoke-Child([string] $file, [string] $arguments) {
+    function Start-Child([string] $file, [string] $arguments) {
         $start = [System.Diagnostics.ProcessStartInfo]::new()
         $start.FileName = $file
         $start.Arguments = $arguments
@@ -55,7 +55,10 @@ try {
         $start.Environment.Clear()
         $start.Environment['SystemRoot'] = $env:SystemRoot
         $start.Environment['LOCALAPPDATA'] = $data
-        $proc = [System.Diagnostics.Process]::Start($start)
+        return [System.Diagnostics.Process]::Start($start)
+    }
+    function Invoke-Child([string] $file, [string] $arguments) {
+        $proc = Start-Child $file $arguments
         try {
             $out = $proc.StandardOutput.ReadToEndAsync()
             $err = $proc.StandardError.ReadToEndAsync()
@@ -64,11 +67,38 @@ try {
             return $out.Result.Trim()
         } finally { $proc.Dispose() }
     }
-    $stage = 'standard-user-persistence'
-    $first = Invoke-Child $exe '--require-standard-user'
-    $second = Invoke-Child $exe '--require-standard-user'
-    if ($first -cnotmatch '^[0-9a-f]{64}$' -or $first -cne $second) { throw 'unstable fallback' }
-    $first = $null; $second = $null
+    $stage = 'standard-user-parallel-persistence'
+    # Start all children against the same initially empty private directory
+    # before collecting any result. Each checks that it is truly non-admin.
+    # Scheduling is not synchronized, so this does not prove overlap.
+    $children = [System.Collections.Generic.List[object]]::new()
+    try {
+        for ($i = 0; $i -lt 12; $i++) {
+            $proc = Start-Child $exe '--require-standard-user'
+            $children.Add([pscustomobject]@{
+                Process = $proc
+                Out = $proc.StandardOutput.ReadToEndAsync()
+                Err = $proc.StandardError.ReadToEndAsync()
+            })
+        }
+        $first = $null
+        foreach ($child in $children) {
+            if (-not $child.Process.WaitForExit(20000)) { throw 'child timeout' }
+            if ($child.Process.ExitCode -ne 0 -or $child.Out.Result.Length -gt 2048) { throw 'child failed' }
+            $value = $child.Out.Result.Trim()
+            if ($value -cnotmatch '^[0-9a-f]{64}$') { throw 'invalid fallback' }
+            if ($null -eq $first) { $first = $value }
+            elseif ($first -cne $value) { throw 'inconsistent fallback' }
+        }
+        $second = Invoke-Child $exe '--require-standard-user'
+        if ($first -cne $second) { throw 'unstable fallback' }
+    } finally {
+        foreach ($child in $children) {
+            try { if (-not $child.Process.HasExited) { $child.Process.Kill(); $null = $child.Process.WaitForExit(5000) } }
+            finally { $child.Process.Dispose() }
+        }
+        $first = $null; $second = $null; $value = $null
+    }
     $stage = 'standard-user-native-collector'
     $collection = (Invoke-Child $probe 'collect') | ConvertFrom-Json
     if ($collection.platform -cne 'windows' -or $collection.signals.Count -ne 3) { throw 'invalid collection' }
@@ -78,7 +108,7 @@ try {
     $stage = 'remove-user-owned-data'
     $cmd = Join-Path $env:SystemRoot 'System32\cmd.exe'
     $null = Invoke-Child $cmd ('/d /c rmdir /s /q "' + (Join-Path $data 'archx') + '"')
-    Write-Output '::notice title=Standard-user fallback::Synthetic private persistence passed without administrator membership.'
+    Write-Output '::notice title=Standard-user fallback::Twelve synthetic private-persistence clients passed without administrator membership.'
 } catch {
     Write-Output "::error title=Standard-user fallback failed::Phase: $stage"
     $failed = $true
