@@ -1,0 +1,85 @@
+# Research only: Windows 11 ARM VM, plus x64 emulation. Not a release claim.
+# Host-identifier access is push-only, never execute it from untrusted PRs.
+name: Windows 11 research
+on:
+  push:
+permissions:
+  contents: read
+concurrency:
+  group: windows11-research-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native:
+    name: Windows 11 ARM VM (${{ matrix.arch }})
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            cmake: ARM64
+          - arch: x64
+            cmake: x64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.13'
+          architecture: ${{ matrix.arch }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+          architecture: ${{ matrix.arch }}
+      - name: Confirm process architecture
+        shell: pwsh
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          if ($env:RUNNER_ARCH -cne 'ARM64') { throw 'Unexpected runner architecture' }
+          python tests/platform/verify_windows_arch.py $env:EXPECTED_ARCH
+          if ($LASTEXITCODE -ne 0) { throw 'Python architecture check failed' }
+          node -e "if (process.arch !== process.env.EXPECTED_ARCH) process.exit(1)"
+          if ($LASTEXITCODE -ne 0) { throw 'Node architecture check failed' }
+      - name: Build and test synthetic native conformance
+        shell: pwsh
+        run: |
+          cmake -S tests/platform -B build/platform -A ${{ matrix.cmake }}
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic configuration failed' }
+          cmake --build build/platform --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic build failed' }
+          ctest --test-dir build/platform -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic conformance failed' }
+          ctest --test-dir build/platform -C Release -R '^private_fallback_coordinated_contention$' --no-tests=error --repeat until-fail:10 --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic contention repetitions failed' }
+      - name: Build and exercise native collector, CLI and bindings
+        shell: pwsh
+        env:
+          ARCHX_NATIVE_OS: windows
+          ARCHX_MACHINE_GUID_MODE: enabled
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          cmake -S . -B build/native -A ${{ matrix.cmake }} -DARCHX_LIMITED_NATIVE=ON -DARCHX_RESEARCH_NATIVE_COLLECTORS=ON -DARCHX_RESEARCH_PRIVATE_FALLBACK=ON -DARCHX_RESEARCH_WINDOWS_MACHINE_GUID=ON -DCMAKE_BUILD_TYPE=Release
+          if ($LASTEXITCODE -ne 0) { throw 'Native configuration failed' }
+          cmake --build build/native --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'Native build failed' }
+          cmake --install build/native --config Release --prefix "$env:GITHUB_WORKSPACE/build/native-relocated"
+          if ($LASTEXITCODE -ne 0) { throw 'Native install failed' }
+          $env:ARCHX_NATIVE_LIB = "$env:GITHUB_WORKSPACE/build/native-relocated/bin/archx.dll"
+          $probe = "$env:GITHUB_WORKSPACE/build/native-relocated/bin/archx-probe.exe"
+          python tests/platform/verify_windows_arch.py $env:EXPECTED_ARCH $env:ARCHX_NATIVE_LIB $probe
+          if ($LASTEXITCODE -ne 0) { throw 'Artifact architecture check failed' }
+          python tests/platform/test_native_product.py $probe windows
+          if ($LASTEXITCODE -ne 0) { throw 'CLI check failed' }
+          python tests/platform/test_native_binding.py
+          if ($LASTEXITCODE -ne 0) { throw 'Python binding check failed' }
+          npm ci --prefix bindings/node --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'Node dependency installation failed' }
+          node tests/platform/test_native_binding.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Node binding check failed' }
+      - name: Exercise temporary non-administrator account
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: ./tests/platform/windows_standard_fallback.ps1
