@@ -37,6 +37,13 @@ extern int ax_private_test_open_lock(int dir, int flags, mode_t mode);
 #define AX_OPEN_LOCK(dir, flags, mode) openat((dir), "lock", (flags), (mode))
 #endif
 
+#ifdef AX_PRIVATE_TEST_FLOCK
+extern int ax_private_test_flock(int fd, int operation);
+#define AX_FLOCK(fd, operation) ax_private_test_flock((fd), (operation))
+#else
+#define AX_FLOCK(fd, operation) flock((fd), (operation))
+#endif
+
 /* Best-effort clearing of this function's own transient copies. This does not
  * erase caller buffers, filesystem caches, compiler-generated copies or swap. */
 static void clear_sensitive(void *buffer, size_t length) {
@@ -135,7 +142,13 @@ int ax_private_fallback_id(char *out, size_t out_len) {
 #ifdef AX_PRIVATE_TEST_LOCK_BARRIER
   if (ax_private_test_before_lock()) goto done;
 #endif
-  if (flock(lockfd, LOCK_EX) != 0) goto done;
+  /* An interrupted blocking acquisition is safe to retry, but stay bounded. */
+  int lock_result = -1;
+  for (int attempt = 0; attempt < 8; ++attempt) {
+    lock_result = AX_FLOCK(lockfd, LOCK_EX);
+    if (lock_result == 0 || errno != EINTR) break;
+  }
+  if (lock_result != 0) goto done;
   locked = 1;
 #ifdef AX_PRIVATE_TEST_LOCK_BARRIER
   if (ax_private_test_after_lock()) goto done;
@@ -191,7 +204,7 @@ int ax_private_fallback_id(char *out, size_t out_len) {
   AX_STAGE(0);
 done:
   if (fd >= 0 && close(fd) != 0) { if (result == 0) AX_STAGE(170); result = -1; }
-  if (locked && flock(lockfd, LOCK_UN) != 0) { if (result == 0) AX_STAGE(180); result = -1; }
+  if (locked && AX_FLOCK(lockfd, LOCK_UN) != 0) { if (result == 0) AX_STAGE(180); result = -1; }
   if (lockfd >= 0 && close(lockfd) != 0) { if (result == 0) AX_STAGE(190); result = -1; }
   if (close(dir) != 0) { if (result == 0) AX_STAGE(210); result = -1; }
   if (result == 0) memcpy(out, hex, sizeof hex);
