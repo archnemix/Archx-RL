@@ -11,6 +11,9 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
+#ifdef AX_PRIVATE_TEST_LOCK_BARRIER
+extern int ax_private_test_before_lock(void), ax_private_test_after_lock(void);
+#endif
 #ifdef __APPLE__
 #include <sys/acl.h>
 #include <sys/mount.h>
@@ -130,7 +133,6 @@ int ax_private_fallback_id(char *out, size_t out_len) {
   if (!no_extended_acl(lockfd)) goto done;
   AX_STAGE(70);
 #ifdef AX_PRIVATE_TEST_LOCK_BARRIER
-  extern int ax_private_test_before_lock(void), ax_private_test_after_lock(void);
   if (ax_private_test_before_lock()) goto done;
 #endif
   if (flock(lockfd, LOCK_EX) != 0) goto done;
