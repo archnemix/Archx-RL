@@ -49,7 +49,14 @@ with tempfile.TemporaryDirectory(prefix='archx-private-fallback-') as directory:
     os.link(file, alias)
     assert run().returncode != 0
     alias.unlink()
+    lock = storage / 'lock'
+    os.link(lock, alias)
+    assert run().returncode != 0
+    alias.unlink()
     if platform != 'windows':
+        lock.chmod(0o644)
+        assert run().returncode != 0
+        lock.chmod(0o600)
         file.chmod(0o644)
         assert run().returncode != 0
         file.chmod(0o600)
@@ -80,10 +87,16 @@ with tempfile.TemporaryDirectory(prefix='archx-private-fallback-') as directory:
         assert run().returncode != 0
         file.unlink()
     else:
-        # A protected descriptor must reject granting Everyone additional read.
-        subprocess.run(['icacls', str(file), '/grant', '*S-1-1-0:R'], check=True,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        assert run().returncode != 0
+        # Reject extra ACL permissions on each object, not just the data file.
+        for path in (file, lock, storage):
+            subprocess.run(['icacls', str(path), '/grant', '*S-1-1-0:R'], check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            try:
+                assert run().returncode != 0
+            finally:
+                subprocess.run(['icacls', str(path), '/remove:g', '*S-1-1-0'], check=True,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            assert run().returncode == 0
         file.unlink()
     # A fresh new ID is created only after explicit file deletion.
     fresh = run()

@@ -129,8 +129,15 @@ int ax_private_fallback_id(char *out, size_t out_len) {
   AX_STAGE(200);
   if (!no_extended_acl(lockfd)) goto done;
   AX_STAGE(70);
+#ifdef AX_PRIVATE_TEST_LOCK_BARRIER
+  extern int ax_private_test_before_lock(void), ax_private_test_after_lock(void);
+  if (ax_private_test_before_lock()) goto done;
+#endif
   if (flock(lockfd, LOCK_EX) != 0) goto done;
   locked = 1;
+#ifdef AX_PRIVATE_TEST_LOCK_BARRIER
+  if (ax_private_test_after_lock()) goto done;
+#endif
   AX_STAGE(80);
   fd = openat(dir, "device_id", O_RDWR | O_CLOEXEC | O_NOFOLLOW);
   if (fd < 0 && errno == ENOENT) {
