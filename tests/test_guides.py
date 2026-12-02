@@ -48,9 +48,6 @@ def pr_ci_guardrail_violations(text):
 
 
 class GuideTests(unittest.TestCase):
-    def test_temporary_merge_block_verification(self):
-        self.fail('Temporary synthetic failure to verify required status; remove before merging')
-
     def test_guide_map_and_local_references(self):
         readme = (ROOT / 'README.md').read_text(encoding='utf-8')
         for name in GUIDES:
