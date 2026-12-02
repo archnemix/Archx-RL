@@ -14,6 +14,10 @@ class ArchxError(RuntimeError):
     """Native operation failed; a denial without error is returned separately."""
 
 
+class RequiredSignalUnavailable(ArchxError):
+    """An opt-in required profile signal could not be obtained."""
+
+
 def _json_bytes(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
 
@@ -104,7 +108,8 @@ class Core:
             try:
                 status = getattr(self._lib, name)(handle, *args, C.byref(ptr), C.byref(length))
                 if status != 0:
-                    raise ArchxError(self._error())
+                    error = RequiredSignalUnavailable if status == -4 else ArchxError
+                    raise error(self._error())
                 if not ptr:
                     raise ArchxError('Native operation returned no buffer')
                 if length.value > 1048576:

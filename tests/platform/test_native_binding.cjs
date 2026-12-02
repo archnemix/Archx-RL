@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const root = process.env.ARCHX_BINDINGS_ROOT || path.resolve(__dirname, '../..');
-const {Core} = require(path.join(root, 'bindings/node'));
+const {Core, RequiredSignalUnavailable} = require(path.join(root, 'bindings/node'));
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'archx-native-binding-'));
 process.env.LOCALAPPDATA = temp;
 process.env.XDG_DATA_HOME = temp;
@@ -27,5 +27,16 @@ try {
     core.reset('synthetic');
     assert.equal(core.check('synthetic').decision, 'allow');
   } finally { core.close(); }
+  for (const name of ['machine_id', 'ip']) {
+    const checked = new Core(process.env.ARCHX_NATIVE_LIB, {
+      app_id:'synthetic-native-bindings', pepper:'synthetic-pepper',
+      match:{mode:'threshold', min_matches:1, require_available:true, signals:{[name]:'required'}}
+    });
+    try {
+      assert.throws(() => checked.profile(), error => error instanceof RequiredSignalUnavailable &&
+        error.message.includes(`required signal unavailable: ${name}`));
+      if (name === 'ip') assert.equal(checked.profile('192.0.2.17').signals.ip.length, 64);
+    } finally { checked.close(); }
+  }
 } finally { fs.rmSync(temp, {recursive:true, force:true}); }
 console.log('native Node binding and ABI exercised; no host identifiers logged');

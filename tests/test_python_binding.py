@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'bindings/python'))
-from archx_native import Core, ArchxError
+from archx_native import Core, ArchxError, RequiredSignalUnavailable
 
 LIB = str(ROOT / 'build/libarchx.so')
 FAKE = str(ROOT / 'build/binding_fake.so')
@@ -60,6 +60,20 @@ class BindingTests(unittest.TestCase):
         with self.assertRaises(ArchxError): Core(WRONG, f['config'])
         with self.assertRaises(ValueError): Core('relative.so', f['config'])
         with self.assertRaises(ArchxError): Core(LIB, {})
+
+    def test_opt_in_required_profile_error_and_recovery(self):
+        config = dict(FIXTURE['config'], match=dict(FIXTURE['config']['match'], require_available=True))
+        with Core(LIB, config) as core:
+            with self.assertRaisesRegex(RequiredSignalUnavailable,
+                                        'required signal unavailable: ip \\(not_provided\\)'):
+                core.profile()
+            self.assertIsNotNone(core.profile('192.0.2.1')['signals']['ip'])
+            with self.assertRaises(ArchxError) as error:
+                core.profile('invalid-ip')
+            self.assertNotIsInstance(error.exception, RequiredSignalUnavailable)
+        invalid = dict(config, match=dict(config['match'], require_available='yes'))
+        with self.assertRaisesRegex(ArchxError, 'require_available must be a boolean'):
+            Core(LIB, invalid)
 
     def test_relocated_library_and_utf8_lengths(self):
         config = dict(FIXTURE['config'], app_id='fixture-café')

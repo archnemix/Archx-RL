@@ -45,6 +45,7 @@ struct ax_core {
   int match_roles[AX_MATCH_SIGNALS]; /* 0 ignored, 1 optional, 2 required */
   int match_strict;
   int min_matches;
+  int require_available; /* opt-in profile creation check */
 };
 
 /* Thread-local last-error string (the only global mutable state). */
@@ -177,10 +178,16 @@ ax_core *ax_core_new(const char *config_json, size_t config_len) {
   if (match) {
     if (match->type != AX_J_OBJECT) { set_error("ax_core_new: match must be an object"); goto fail; }
     for (size_t i = 0; i < match->child_count; i++) {
-      if (strcmp(match->keys[i], "mode") && strcmp(match->keys[i], "signals") && strcmp(match->keys[i], "min_matches")) {
+      if (strcmp(match->keys[i], "mode") && strcmp(match->keys[i], "signals") &&
+          strcmp(match->keys[i], "min_matches") && strcmp(match->keys[i], "require_available")) {
         set_error("ax_core_new: unknown match setting"); goto fail;
       }
     }
+    const ax_json_value *require_available = ax_json_get(match, "require_available");
+    if (require_available && require_available->type != AX_J_BOOL) {
+      set_error("ax_core_new: match require_available must be a boolean"); goto fail;
+    }
+    core->require_available = require_available ? require_available->boolean : 0;
     const ax_json_value *mode = ax_json_get(match, "mode");
     if (mode) {
       if (mode->type != AX_J_STRING || (strcmp(mode->str, "strict") && strcmp(mode->str, "threshold"))) {
@@ -501,8 +508,9 @@ static int match_digest(const ax_core *core, const char *name, const char *value
 
 ax_result ax_profile_with_ip(const ax_core *core, const char *ip, char **out_json, size_t *out_len) {
   tls_error[0] = '\0';
+  if (out_json) *out_json = NULL;
+  if (out_len) *out_len = 0;
   if (!core || !out_json) { set_error("ax_profile: invalid arguments"); return AX_ERR_INVALID; }
-  *out_json = NULL;
   char normalized_ip[AX_PLATFORM_IP_TEXT_MAX];
   if (ip && core->match_roles[3]) {
     if (ax_platform_normalize_ip(ip, normalized_ip, sizeof normalized_ip) != 0) {
@@ -513,6 +521,7 @@ ax_result ax_profile_with_ip(const ax_core *core, const char *ip, char **out_jso
   for (size_t i = 0; i < AX_DEFAULT_MATCH_SIGNALS; i++) if (core->match_roles[i]) mask |= 1u << i;
   ax_signal_set set;
   if (ax_platform_collect_selected(&set, mask)) { set_error("ax_profile: collection failed"); return AX_ERR_INTERNAL; }
+  if (set.signal_count > AX_MAX_SIGNALS) { set_error("ax_profile: invalid collector result"); return AX_ERR_INTERNAL; }
   char scope[65], buf[1024] = {0}; size_t pos = 0;
   const char *platform = platform_scope_name();
   if (!platform || match_digest(core, "scope", platform, scope)) { set_error("ax_profile: invalid platform scope or digest formatting failed"); return AX_ERR_INTERNAL; }
@@ -522,9 +531,27 @@ ax_result ax_profile_with_ip(const ax_core *core, const char *ip, char **out_jso
   int first = 1;
   for (size_t i = 0; i < AX_MATCH_SIGNALS; i++) if (core->match_roles[i]) {
     const ax_signal *sig = NULL;
-    for (size_t j = 0; j < set.signal_count; j++)
+    for (size_t j = 0; j < set.signal_count; j++) {
+      if (!memchr(set.signals[j].name, '\0', sizeof set.signals[j].name)) {
+        set_error("ax_profile: invalid collector result"); return AX_ERR_INTERNAL;
+      }
       if (!strcmp(match_names[i], set.signals[j].name)) sig = &set.signals[j];
+    }
     const char *value = i == 3 ? (ip ? normalized_ip : NULL) : (sig && sig->readable ? sig->value : NULL);
+    if (value && i != 3 && (!memchr(value, '\0', sizeof sig->value) || !*value)) {
+      set_error("ax_profile: invalid collector result"); return AX_ERR_INTERNAL;
+    }
+    if (core->require_available && (core->match_strict || core->match_roles[i] == 2) &&
+        (!value || (i != 3 && strcmp(capability_status(&set, match_names[i]), "available")))) {
+      const char *status = i == 3 ? "not_provided" : capability_status(&set, match_names[i]);
+      char error[160];
+      int error_len = snprintf(error, sizeof error, "ax_profile: required signal unavailable: %s (%s)",
+                               match_names[i], status);
+      if (error_len < 0 || (size_t)error_len >= sizeof error) {
+        set_error("ax_profile: required signal unavailable");
+      } else set_error(error);
+      return AX_ERR_UNAVAILABLE;
+    }
     char hex[65];
     if (value && match_digest(core, match_names[i], value, hex)) { set_error("ax_profile: digest formatting failed"); return AX_ERR_INTERNAL; }
     n = snprintf(buf + pos, sizeof buf - pos, "%s\"%s\":%s%s%s", first ? "" : ",", match_names[i],
