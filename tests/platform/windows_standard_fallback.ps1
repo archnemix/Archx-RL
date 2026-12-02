@@ -102,6 +102,11 @@ try {
     $stage = 'standard-user-native-collector'
     $collection = (Invoke-Child $probe 'collect') | ConvertFrom-Json
     if ($collection.platform -cne 'windows' -or $collection.signals.Count -ne 3) { throw 'invalid collection' }
+    $machine = @($collection.signals | Where-Object { $_.name -ceq 'machine_id' })
+    if ($machine.Count -ne 1 -or $machine[0].readable -isnot [bool]) { throw 'invalid machine metadata' }
+    $category = if ($machine[0].readable) { 'available' } else { 'unavailable' }
+    Write-Output "::notice title=Standard-user installation ID::$category"
+    $machine = $null
     $identifier = (Invoke-Child $probe 'identify --pepper synthetic-pepper') | ConvertFrom-Json
     if ($identifier.device_hash -cnotmatch '^[0-9a-f]{64}$') { throw 'invalid result' }
     $identifier = $null; $collection = $null

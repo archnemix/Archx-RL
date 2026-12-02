@@ -18,7 +18,9 @@ try {
   try {
     assert.equal(core.collect().platform, process.env.ARCHX_NATIVE_OS);
     assert.equal(core.capabilities().platform, process.env.ARCHX_NATIVE_OS);
-    assert.equal(core.capabilities().signals.machine_id.status, 'unsupported');
+    const status = core.capabilities().signals.machine_id.status;
+    if (process.env.ARCHX_NATIVE_OS === 'macos' || process.env.ARCHX_MACHINE_GUID_MODE === 'disabled') assert.equal(status, 'unsupported');
+    if (process.env.ARCHX_MACHINE_GUID_MODE === 'enabled') assert.notEqual(status, 'unsupported');
     assert.equal(core.identify().device_hash.length, 64);
     const profile = core.profile('192.0.2.17');
     assert.equal(core.compare(profile, profile).result, 'match');
@@ -33,9 +35,16 @@ try {
       match:{mode:'threshold', min_matches:1, require_available:true, signals:{[name]:'required'}}
     });
     try {
-      assert.throws(() => checked.profile(), error => error instanceof RequiredSignalUnavailable &&
-        error.message.includes(`required signal unavailable: ${name}`));
-      if (name === 'ip') assert.equal(checked.profile('192.0.2.17').signals.ip.length, 64);
+      if (name === 'ip') {
+        assert.throws(() => checked.profile(), error => error instanceof RequiredSignalUnavailable &&
+          error.message.includes('required signal unavailable: ip'));
+        assert.equal(checked.profile('192.0.2.17').signals.ip.length, 64);
+      } else {
+        try { assert.equal(checked.profile().signals.machine_id.length, 64); }
+        catch (error) {
+          if (!(error instanceof RequiredSignalUnavailable) || !error.message.includes('required signal unavailable: machine_id')) throw error;
+        }
+      }
     } finally { checked.close(); }
   }
 } finally { fs.rmSync(temp, {recursive:true, force:true}); }

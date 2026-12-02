@@ -100,7 +100,20 @@ jobs:
         shell: bash
         run: |
           set -eu
-          cmake -S . -B build/native-collector ${{ matrix.cmake_arch }} -DARCHX_LIMITED_NATIVE=ON -DARCHX_RESEARCH_NATIVE_COLLECTORS=ON -DARCHX_RESEARCH_PRIVATE_FALLBACK=ON -DCMAKE_BUILD_TYPE=Release
+          guid_option=OFF
+          if [ "$RUNNER_OS" = Windows ]; then
+            # Verify the separate identifier is still disabled by default before opting in.
+            cmake -S . -B build/native-no-guid ${{ matrix.cmake_arch }} -DARCHX_LIMITED_NATIVE=ON -DARCHX_RESEARCH_NATIVE_COLLECTORS=ON -DARCHX_RESEARCH_PRIVATE_FALLBACK=ON -DCMAKE_BUILD_TYPE=Release
+            cmake --build build/native-no-guid --config Release --parallel 2
+            export ARCHX_NATIVE_LIB="$(cygpath -w "$PWD/build/native-no-guid/Release/archx.dll")"
+            export ARCHX_NATIVE_OS=windows ARCHX_MACHINE_GUID_MODE=disabled
+            python tests/platform/test_native_binding.py
+            npm ci --prefix bindings/node
+            node tests/platform/test_native_binding.cjs
+            guid_option=ON
+            export ARCHX_MACHINE_GUID_MODE=enabled
+          fi
+          cmake -S . -B build/native-collector ${{ matrix.cmake_arch }} -DARCHX_LIMITED_NATIVE=ON -DARCHX_RESEARCH_NATIVE_COLLECTORS=ON -DARCHX_RESEARCH_PRIVATE_FALLBACK=ON -DARCHX_RESEARCH_WINDOWS_MACHINE_GUID="$guid_option" -DCMAKE_BUILD_TYPE=Release
           cmake --build build/native-collector --config Release --parallel 2
           cmake --install build/native-collector --config Release --prefix "$PWD/build/native-install"
           mv build/native-install build/native-relocated
@@ -226,7 +239,7 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then
             export ARCHX_BINDINGS_ROOT="$(cygpath -w "$PWD/build/native-downloaded")"
             export ARCHX_NATIVE_LIB="$(cygpath -w "$PWD/build/native-downloaded/build/native-relocated/bin/archx.dll")"
-            export ARCHX_NATIVE_OS=windows
+            export ARCHX_NATIVE_OS=windows ARCHX_MACHINE_GUID_MODE=enabled
             run_checked fallback python tests/platform/test_private_fallback.py "$(cygpath -w "$PWD/build/native-downloaded/build/native-relocated/fixtures/archx_private_fallback.exe")" windows
             run_checked cli python tests/platform/test_native_product.py "$(cygpath -w "$PWD/build/native-downloaded/build/native-relocated/bin/archx-probe.exe")" windows
             run_checked python-binding python tests/platform/test_native_binding.py

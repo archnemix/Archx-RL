@@ -1,6 +1,9 @@
-/* Opt-in native Windows firmware adapter; identifiers are not authentication.
- * No registry MachineGuid, elevation, raw logging or shell execution. */
+/* Opt-in native Windows adapter; identifiers are not authentication.
+ * MachineGuid requires an additional build flag. No elevation or shell execution. */
 #include "signals_native_windows.h"
+#ifdef AX_RESEARCH_WINDOWS_MACHINE_GUID
+#include "machine_guid_windows.h"
+#endif
 #ifdef AX_RESEARCH_PRIVATE_FALLBACK
 #include "fallback_private.h"
 #endif
@@ -69,6 +72,17 @@ int ax_platform_collect_selected(ax_signal_set *out, unsigned mask) {
   ax_windows_firmware_status status = AX_WINDOWS_FIRMWARE_OK;
   if (mask & 6u) status = ax_windows_collect_firmware(&result);
   int rc = ax_windows_map_signals(out, mask, status, &result);
+#ifdef AX_RESEARCH_WINDOWS_MACHINE_GUID
+  if (rc == 0 && (mask & 1u)) {
+    char value[37] = {0};
+    ax_signal_status machine_status = ax_windows_machine_guid(value);
+    ax_signal *machine = &out->signals[0];
+    machine->status = machine_status;
+    machine->readable = machine_status == AX_SIGNAL_AVAILABLE;
+    if (machine->readable) memcpy(machine->value, value, sizeof value);
+    SecureZeroMemory(value, sizeof value);
+  }
+#endif
   SecureZeroMemory(&result, sizeof result);
   return rc;
 }

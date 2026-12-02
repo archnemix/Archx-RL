@@ -22,7 +22,10 @@ with tempfile.TemporaryDirectory(prefix='archx-native-binding-') as tmp:
         capability = core.capabilities()
         assert collection['platform'] == os.environ['ARCHX_NATIVE_OS']
         assert capability['platform'] == os.environ['ARCHX_NATIVE_OS']
-        assert capability['signals']['machine_id']['status'] == 'unsupported'
+        if os.environ['ARCHX_NATIVE_OS'] == 'macos' or os.environ.get('ARCHX_MACHINE_GUID_MODE') == 'disabled':
+            assert capability['signals']['machine_id']['status'] == 'unsupported'
+        if os.environ.get('ARCHX_MACHINE_GUID_MODE') == 'enabled':
+            assert capability['signals']['machine_id']['status'] != 'unsupported'
         assert len(core.identify()['device_hash']) == 64
         profile = core.profile('192.0.2.17')
         assert core.compare(profile, profile)['result'] == 'match'
@@ -46,9 +49,11 @@ with tempfile.TemporaryDirectory(prefix='archx-native-binding-') as tmp:
                 assert 'required signal unavailable: ' + name in str(exc)
                 outcome = 'unavailable'
             else:
-                assert name != 'machine_id' and len(profile['signals'][name]) == 64
+                assert len(profile['signals'][name]) == 64
+                again = selected_core.profile()
+                assert profile == again
                 outcome = 'available'
-                profile = None
+                profile = again = None
         print('::notice title=Native signal availability::' + name + '=' + status + '; required-profile=' + outcome)
     ip_config = {'app_id': 'synthetic-native-bindings', 'pepper': 'synthetic-pepper',
                  'match': {'mode': 'threshold', 'min_matches': 1, 'require_available': True,
