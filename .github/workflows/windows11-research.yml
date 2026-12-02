@@ -38,11 +38,11 @@ jobs:
         env:
           EXPECTED_ARCH: ${{ matrix.arch }}
         run: |
-          if ($env:RUNNER_ARCH -cne 'ARM64') { throw 'Unexpected runner architecture' }
+          if ($env:RUNNER_ARCH -cne 'ARM64') { Write-Output '::error title=Architecture check::Runner architecture mismatch'; exit 1 }
           python tests/platform/verify_windows_arch.py $env:EXPECTED_ARCH
-          if ($LASTEXITCODE -ne 0) { throw 'Python architecture check failed' }
-          node -e "if (process.arch !== process.env.EXPECTED_ARCH) process.exit(1)"
-          if ($LASTEXITCODE -ne 0) { throw 'Node architecture check failed' }
+          if ($LASTEXITCODE -ne 0) { Write-Output '::error title=Architecture check::Python architecture mismatch'; exit 1 }
+          node -e "const a = ['arm64', 'x64', 'ia32'].includes(process.arch) ? process.arch : 'other'; console.log('::notice title=Node architecture::process=' + a); if (process.arch !== process.env.EXPECTED_ARCH) process.exit(1)"
+          if ($LASTEXITCODE -ne 0) { Write-Output '::error title=Architecture check::Node architecture mismatch'; exit 1 }
       - name: Build and test synthetic native conformance
         shell: pwsh
         run: |

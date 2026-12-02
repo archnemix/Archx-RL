@@ -20,6 +20,10 @@ native_machine = wintypes.USHORT()
 if not kernel.IsWow64Process2(kernel.GetCurrentProcess(), ctypes.byref(process_machine),
                               ctypes.byref(native_machine)):
     raise SystemExit('Windows architecture check: OS API failed')
+labels = {0xaa64: 'arm64', 0x8664: 'x64', 0x14c: 'x86'}
+native_label = labels.get(native_machine.value, 'other')
+process_label = labels.get(process_machine.value or native_machine.value, 'other')
+print('::notice title=Python architecture::host=' + native_label + '; process=' + process_label)
 if native_machine.value != 0xaa64 or (process_machine.value or native_machine.value) != expected:
     raise SystemExit('Windows architecture check: process or VM architecture mismatch')
 for filename in sys.argv[2:]:
