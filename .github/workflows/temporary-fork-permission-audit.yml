@@ -1,0 +1,70 @@
+# Temporary read-only observation of one approved synthetic fork test.
+# Never publish tokens, signed log links, identifiers or raw log contents.
+name: Temporary fork permission audit
+on:
+  push:
+    paths:
+      - '.github/workflows/temporary-fork-permission-audit.yml'
+permissions:
+  actions: read
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Inspect fixed permission categories only
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys, urllib.error, urllib.parse, urllib.request
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+
+          opener = urllib.request.build_opener(NoRedirect())
+          headers = {'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+                     'Accept': 'application/vnd.github+json',
+                     'User-Agent': 'archx-fork-permission-audit'}
+          root = 'https://api.github.com/repos/archnemix/Archx-RL/actions'
+          try:
+              with opener.open(urllib.request.Request(root + '/runs/46884929645', headers=headers), timeout=20) as response:
+                  run = json.load(response)
+              if not (run.get('event') == 'pull_request' and run.get('conclusion') == 'success' and
+                      run.get('head_sha') == '4499e5f1ce4b2dc76d9603f91f83afcdcbf1d383' and
+                      (run.get('head_repository') or {}).get('full_name') == 'PERDYPTO/Archx-RL'):
+                  raise ValueError('unexpected run')
+              try:
+                  opener.open(urllib.request.Request(root + '/jobs/143475510245/logs', headers=headers), timeout=20)
+                  raise ValueError('expected log redirect')
+              except urllib.error.HTTPError as error:
+                  if error.code != 302:
+                      raise ValueError('log unavailable')
+                  location = error.headers.get('Location', '')
+              parsed = urllib.parse.urlsplit(location)
+              host = (parsed.hostname or '').lower()
+              if parsed.scheme != 'https' or not (host.endswith('.blob.core.windows.net') or
+                                                    host.endswith('.actions.githubusercontent.com')):
+                  raise ValueError('unexpected log host')
+              # The second request carries no Authorization header. The signed
+              # URL and bounded raw bytes stay in memory and are never printed.
+              with opener.open(urllib.request.Request(location, headers={'User-Agent': 'archx-fork-permission-audit'}), timeout=30) as response:
+                  data = response.read(16 * 1024 * 1024 + 1)
+              if len(data) > 16 * 1024 * 1024:
+                  raise ValueError('log too large')
+              log = data.decode('utf-8', 'replace')
+              start = log.index('GITHUB_TOKEN Permissions')
+              end = log.index('##[endgroup]', start)
+              section = log[start:end]
+              rights = dict((name.lower(), value.lower()) for name, value in re.findall(
+                  r'\b([A-Za-z]+):\s*(read|write|none)\b', section, re.IGNORECASE))
+              if rights.get('contents') != 'read' or rights.get('metadata') != 'read' or 'write' in rights.values():
+                  raise ValueError('unexpected permission summary')
+          except Exception:
+              print('::error::Fork permission audit could not verify the expected read-only summary.')
+              sys.exit(1)
+          print('::notice::Approved fork Linux check reported contents and metadata read-only, with no write permission listed.')
+          PY
