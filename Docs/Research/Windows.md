@@ -1,6 +1,6 @@
 # Windows research: experimental SMBIOS collector
 
-The [platform ADR dossier](Platform-ADRs.md) records the distinct RSMB, MachineGuid and deferred per-user fallback decisions and their evidence boundaries.
+This page describes an earlier RSMB-only experiment; its implementation and evidence statements are historical. For current opt-in collectors, MachineGuid and limitations see [Windows native collector](Windows-Native-Collector.md) and [identifier availability](Native-Identifier-Availability.md). The [platform ADR dossier](Platform-ADRs.md) records earlier decisions and their evidence boundaries.
 
 ## Decision and boundaries
 

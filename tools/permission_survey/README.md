@@ -27,10 +27,11 @@ show whether a value is meaningful. An accessible property is not permission to
 fingerprint: Apple policy/distribution review remains a release blocker.
 
 These narrowly scoped samples do not cover all signals. Hosted virtual runners
-are not Windows 11 client systems, physical devices, sandboxed/notarized or App
-Store distributions, or evidence for arbitrary privilege levels. API success
-never establishes stability, uniqueness, consent, authorization, or suitability.
-See the platform research documents for open policy and native-support work.
+include Windows Server x64 and Windows 11 ARM64; they are not physical devices,
+sandboxed/notarized or App Store distributions, or evidence for arbitrary
+privilege levels. API success never establishes stability, uniqueness, consent,
+authorization, or suitability. The separate [privilege survey](../../Docs/Research/Native-Permission-Survey.md)
+compares elevated/standard Windows and root/non-root macOS with fixed categories.
 
 
 ### Standard-user Windows check

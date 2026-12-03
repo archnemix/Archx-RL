@@ -28,7 +28,7 @@ def validate(raw, expected, version='unknown'):
     if len(raw) > 4096:
         raise ValueError('oversize')
     data = json.loads(raw, object_pairs_hook=unique_pairs)
-    platform_name = 'windows' if expected == 'windows-standard' else expected
+    platform_name = 'windows' if expected.startswith('windows') else 'macos' if expected.startswith('macos') else expected
     version_expected = 2 if platform_name == 'windows' else 1
     if type(data) is not dict or type(data.get('schema_version')) is not int or data['schema_version'] != version_expected:
         raise ValueError('schema')
@@ -37,7 +37,7 @@ def validate(raw, expected, version='unknown'):
     if type(data.get('signals')) is not dict:
         raise ValueError('signals')
     signals = data['signals']
-    if expected in {'windows', 'windows-standard'}:
+    if expected in {'windows', 'windows-standard', 'windows-elevated'}:
         if set(data) != {'schema_version','platform','architecture','privilege','admin_enabled','firmware','signals'}:
             raise ValueError('fields')
         if data['privilege'] not in {'elevated','not_elevated','unknown'} or data['firmware'] not in {'ok','permission_denied','unsupported','read_error'}:
@@ -46,6 +46,8 @@ def validate(raw, expected, version='unknown'):
             raise ValueError('admin')
         if expected == 'windows-standard' and (data['privilege'] != 'not_elevated' or data['admin_enabled'] != 'no'):
             raise ValueError('standard token')
+        if expected == 'windows-elevated' and (data['privilege'] != 'elevated' or data['admin_enabled'] != 'yes'):
+            raise ValueError('elevated token')
         if set(signals) != {'product_uuid','system_serial','board_serial','machine_guid_metadata'}:
             raise ValueError('fields')
         if signals['machine_guid_metadata'] not in {'string_type_only','absent','permission_denied','unexpected_type','read_error'}:
@@ -55,11 +57,15 @@ def validate(raw, expected, version='unknown'):
                 raise ValueError('signal')
         elif any(signals[name] != 'not_checked' for name in ('product_uuid','system_serial','board_serial')):
             raise ValueError('signal')
-    elif expected == 'macos':
+    elif expected in {'macos', 'macos-root', 'macos-nonroot'}:
         if set(data) != {'schema_version','platform','architecture','privilege','platform_service','signals'}:
             raise ValueError('fields')
         if data['privilege'] not in {'root','nonroot'} or data['platform_service'] not in {'found','unavailable','read_error'}:
             raise ValueError('state')
+        if expected == 'macos-root' and data['privilege'] != 'root':
+            raise ValueError('root token')
+        if expected == 'macos-nonroot' and data['privilege'] != 'nonroot':
+            raise ValueError('nonroot token')
         if set(signals) != {'platform_uuid_property','platform_serial_property'}:
             raise ValueError('fields')
         allowed = MAC_PROPERTY if data['platform_service'] == 'found' else {'not_checked'}
@@ -73,11 +79,11 @@ def validate(raw, expected, version='unknown'):
 
 def main():
     try:
-        if len(sys.argv) != 3 or sys.argv[1] not in {'windows','windows-standard','macos'}:
+        if len(sys.argv) != 3 or sys.argv[1] not in {'windows','windows-standard','windows-elevated','macos','macos-root','macos-nonroot'}:
             raise ValueError('arguments')
         with Path(sys.argv[2]).open('rb') as f:
             raw = f.read(4097)
-        version = platform.mac_ver()[0] if sys.argv[1] == 'macos' else platform.version()
+        version = platform.mac_ver()[0] if sys.argv[1].startswith('macos') else platform.version()
         result = validate(raw, sys.argv[1], version)
         print(json.dumps(result, sort_keys=True, separators=(',', ':')))
     except Exception:

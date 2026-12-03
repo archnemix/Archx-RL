@@ -13,6 +13,9 @@
 #include "fallback_private.h"
 #include "platform.h"
 #include "sha256.h"
+#ifdef AX_PRIVATE_TEST_LOCK_BARRIER
+extern int ax_private_test_before_lock(void), ax_private_test_after_lock(void);
+#endif
 
 static int private_handle(HANDLE handle, PSID user, int directory) {
   BY_HANDLE_FILE_INFORMATION info;
@@ -79,8 +82,14 @@ int ax_private_fallback_id(char *out, size_t out_len) {
                      FILE_SHARE_READ | FILE_SHARE_WRITE, &security, OPEN_ALWAYS,
                      FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
   if (lock == INVALID_HANDLE_VALUE || !private_handle(lock, user->User.Sid, 0)) goto done;
+#ifdef AX_PRIVATE_TEST_LOCK_BARRIER
+  if (ax_private_test_before_lock()) goto done;
+#endif
   if (!LockFileEx(lock, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &overlap)) goto done;
   locked = 1;
+#ifdef AX_PRIVATE_TEST_LOCK_BARRIER
+  if (ax_private_test_after_lock()) goto done;
+#endif
   file = CreateFileW(filename, GENERIC_READ | GENERIC_WRITE | READ_CONTROL,
                      FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
                      FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);

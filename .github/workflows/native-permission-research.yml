@@ -1,0 +1,71 @@
+# Host data access on disposable hosted runners only; never on pull requests.
+name: Native permission research
+on:
+  push:
+permissions:
+  contents: read
+concurrency:
+  group: native-permission-research-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: true
+jobs:
+  survey:
+    name: Availability ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            arch: X64
+            cmake: '-A x64'
+          - os: windows-11-arm
+            arch: ARM64
+            cmake: '-A ARM64'
+          - os: macos-15
+            arch: ARM64
+            cmake: ''
+          - os: macos-15-intel
+            arch: X64
+            cmake: ''
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify hosted runner and native architecture
+        shell: bash
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_ARCH" = '${{ matrix.arch }}'
+      - name: Build bounded native survey
+        run: |
+          cmake -S tools/permission_survey -B build/native-survey ${{ matrix.cmake }}
+          cmake --build build/native-survey --config Release
+      - name: Compare Windows elevated and standard users
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $raw = Join-Path $env:RUNNER_TEMP 'native-privilege-survey.json'
+          try {
+            & build/native-survey/Release/native_permission_survey.exe | Out-File -FilePath $raw -Encoding utf8
+            if ($LASTEXITCODE -ne 0) { throw 'Survey failed' }
+            $result = python tools/permission_survey/validate_native.py windows-elevated $raw
+            if ($LASTEXITCODE -ne 0) { throw 'Survey validation failed' }
+            Write-Output "::notice title=Elevated availability::$result"
+          } finally { Remove-Item $raw -ErrorAction SilentlyContinue }
+          ./tools/permission_survey/windows_standard_user.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Standard-user survey failed' }
+      - name: Compare macOS non-root and root users
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          raw="$RUNNER_TEMP/native-privilege-survey.json"
+          trap 'rm -f "$raw"' EXIT
+          build/native-survey/native_permission_survey > "$raw"
+          result="$(python3 tools/permission_survey/validate_native.py macos-nonroot "$raw")"
+          echo "::notice title=Non-root availability::$result"
+          sudo -n build/native-survey/native_permission_survey > "$raw"
+          result="$(python3 tools/permission_survey/validate_native.py macos-root "$raw")"
+          echo "::notice title=Root availability::$result"

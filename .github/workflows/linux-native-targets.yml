@@ -1,0 +1,99 @@
+# Native Linux VM research: collect host signals only on trusted branch pushes.
+name: Native Linux target tests
+on:
+  push:
+permissions:
+  contents: read
+concurrency:
+  group: linux-native-targets-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native:
+    name: Native Linux ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: X64
+            machine: x86_64
+            node_arch: x64
+            elf_machine: 'Advanced Micro Devices X86-64'
+          - os: ubuntu-26.04
+            arch: X64
+            machine: x86_64
+            node_arch: x64
+            elf_machine: 'Advanced Micro Devices X86-64'
+          - os: ubuntu-24.04-arm
+            arch: ARM64
+            machine: aarch64
+            node_arch: arm64
+            elf_machine: AArch64
+          - os: ubuntu-26.04-arm
+            arch: ARM64
+            machine: aarch64
+            node_arch: arm64
+            elf_machine: AArch64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Verify native host and process architectures
+        shell: bash
+        env:
+          EXPECTED_RUNNER: ${{ matrix.arch }}
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+          EXPECTED_NODE: ${{ matrix.node_arch }}
+        run: |
+          set -eu
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = "$EXPECTED_RUNNER"
+          test "$(uname -m)" = "$EXPECTED_MACHINE"
+          python3 -c 'import os,platform; assert platform.machine() == os.environ["EXPECTED_MACHINE"]'
+          node -e 'if (process.arch !== process.env.EXPECTED_NODE) process.exit(1)'
+      - name: Synthetic conformance and contention
+        run: |
+          cmake -S tests/platform -B build/platform
+          cmake --build build/platform --parallel 2
+          ctest --test-dir build/platform --output-on-failure
+          ctest --test-dir build/platform -R '^private_fallback_coordinated_contention$' --no-tests=error --repeat until-fail:10 --output-on-failure
+      - name: Build and test relocated native core, CLI and bindings
+        shell: bash
+        env:
+          ARCHX_NATIVE_OS: linux
+          EXPECTED_ELF: ${{ matrix.elf_machine }}
+        run: |
+          set -eu
+          cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/native --parallel 2
+          cmake --install build/native --prefix "$PWD/build/native-relocated"
+          export ARCHX_NATIVE_LIB="$PWD/build/native-relocated/lib/libarchx.so"
+          probe="$PWD/build/native-relocated/bin/archx-probe"
+          readelf -h "$ARCHX_NATIVE_LIB" | grep -F "$EXPECTED_ELF" > /dev/null
+          readelf -h "$probe" | grep -F "$EXPECTED_ELF" > /dev/null
+          npm ci --prefix bindings/node --no-audit --no-fund
+          log="$RUNNER_TEMP/archx-native-check.log"
+          trap 'rm -f "$log"' EXIT
+          run_checked() {
+            label="$1"; shift
+            if "$@" > "$log" 2>&1; then
+              echo "Native Linux $label: passed"
+            else
+              echo "::error::Native Linux $label failed; output withheld to protect host data"
+              return 1
+            fi
+          }
+          run_checked cli python3 tests/platform/test_native_product.py "$probe" linux
+          run_checked python-binding python3 tests/platform/test_native_binding.py
+          run_checked node-binding node tests/platform/test_native_binding.cjs
+      - name: Test relocated shared and static CMake consumers
+        run: sh tests/test_cmake_install.sh

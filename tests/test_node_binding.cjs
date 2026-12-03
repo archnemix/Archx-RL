@@ -5,7 +5,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 const root = path.resolve(__dirname, '..');
-const {Core, ArchxError} = require('../bindings/node');
+const {Core, ArchxError, RequiredSignalUnavailable} = require('../bindings/node');
 const koffi = require('../bindings/node/node_modules/koffi');
 const f = require('./fixtures/native-binding-v1.json');
 const real = path.join(root, 'build/libarchx.so');
@@ -45,6 +45,16 @@ assert.throws(() => core.profile(), ArchxError);
 assert.throws(() => new Core(wrong, f.config), ArchxError);
 assert.throws(() => new Core('relative.so', f.config), TypeError);
 assert.throws(() => new Core(real, {}), ArchxError);
+const requiredCore = new Core(real, {...f.config, match:{...f.config.match, require_available:true}});
+try {
+  assert.throws(() => requiredCore.profile(), error => error instanceof RequiredSignalUnavailable &&
+    error.message.includes('required signal unavailable: ip (not_provided)'));
+  assert.equal(requiredCore.profile('192.0.2.1').signals.ip.length, 64);
+  assert.throws(() => requiredCore.profile('invalid-ip'), error => error instanceof ArchxError &&
+    !(error instanceof RequiredSignalUnavailable));
+} finally { requiredCore.close(); }
+assert.throws(() => new Core(real, {...f.config, match:{...f.config.match, require_available:'yes'}}),
+  /require_available must be a boolean/);
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'archx-node-binding-'));
 try {

@@ -41,6 +41,16 @@ class ManualCheckTests(unittest.TestCase):
                 patch('os.geteuid', return_value=501):
             self.assertEqual(manual.target_info(), ('macos', 'macos-15-arm64', '15.7.1'))
         with patch('platform.system', return_value='Darwin'), patch('platform.machine', return_value='x86_64'), \
+                patch('platform.mac_ver', return_value=('26.1', ('', '', ''), 'x86_64')), \
+                patch('os.geteuid', return_value=501):
+            self.assertEqual(manual.target_info(), ('macos', 'macos-26-x86_64', '26.1'))
+        for version in ('26', '26.1.private-marker', '16.0'):
+            with self.subTest(version=version), patch('platform.system', return_value='Darwin'), \
+                    patch('platform.machine', return_value='arm64'), \
+                    patch('platform.mac_ver', return_value=(version, ('', '', ''), 'arm64')), \
+                    patch('os.geteuid', return_value=501):
+                with self.assertRaises(ValueError): manual.target_info()
+        with patch('platform.system', return_value='Darwin'), patch('platform.machine', return_value='x86_64'), \
                 patch('platform.mac_ver', return_value=('15.7', ('', '', ''), 'x86_64')), \
                 patch('os.geteuid', return_value=0):
             with self.assertRaises(ValueError): manual.target_info()

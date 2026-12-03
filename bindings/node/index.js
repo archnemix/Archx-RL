@@ -5,6 +5,7 @@ const koffi = require('koffi');
 const path = require('path');
 
 class ArchxError extends Error {}
+class RequiredSignalUnavailable extends ArchxError {}
 
 function text(value, name) {
   if (typeof value !== 'string' || value.includes('\0') || Buffer.from(value, 'utf8').toString('utf8') !== value)
@@ -52,7 +53,7 @@ class Core {
     const ptr = [null], length = [0];
     try {
       const status = this.fn[name](this.requireOpen(), ...args, ptr, length);
-      if (status !== 0) throw new ArchxError(this.error());
+      if (status !== 0) throw status === -4 ? new RequiredSignalUnavailable(this.error()) : new ArchxError(this.error());
       if (!ptr[0]) throw new ArchxError('Native operation returned no buffer');
       if (!Number.isSafeInteger(length[0]) || length[0] < 0 || length[0] > 1048576) throw new ArchxError('Invalid native buffer length');
       const bytes = koffi.decode(ptr[0], 'uint8_t', length[0]);
@@ -91,4 +92,4 @@ class Core {
     if (this.fn.reset(this.requireOpen(), key) !== 0) throw new ArchxError(this.error());
   }
 }
-module.exports = {Core, ArchxError};
+module.exports = {Core, ArchxError, RequiredSignalUnavailable};

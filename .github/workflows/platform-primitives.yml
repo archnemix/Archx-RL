@@ -23,10 +23,17 @@ jobs:
           - os: windows-2022
             arch: X64
             cmake_arch: '-A x64'
+          - os: windows-2025
+            arch: X64
+            cmake_arch: '-A x64'
           - os: macos-15
             arch: ARM64
             cmake_arch: ''
           - os: macos-15-intel
+            arch: X64
+            cmake_arch: ''
+          # macOS 26 ARM64 is tested independently in macos26-native-research.yml.
+          - os: macos-26-intel
             arch: X64
             cmake_arch: ''
     runs-on: ${{ matrix.os }}
@@ -35,9 +42,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Verify runner architecture
+      - name: Verify native runner and Python process architecture
         shell: bash
-        run: test "$RUNNER_ARCH" = '${{ matrix.arch }}'
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          set -eu
+          test "$RUNNER_ARCH" = "$EXPECTED_ARCH"
+          if [ "$RUNNER_OS" = Windows ]; then
+            ARCHX_EXPECTED_WINDOWS_HOST=x64 python tests/platform/verify_windows_arch.py x64
+          else
+            expected=x86_64
+            if [ "$EXPECTED_ARCH" = ARM64 ]; then expected=arm64; fi
+            test "$(uname -m)" = "$expected"
+            EXPECTED_MACHINE="$expected" python3 -c 'import os,platform; assert platform.machine() == os.environ["EXPECTED_MACHINE"]'
+          fi
       - name: Configure primitive conformance only
         run: cmake -S tests/platform -B build/platform ${{ matrix.cmake_arch }}
       - name: Build primitive conformance
@@ -62,8 +81,22 @@ jobs:
           cat "$RUNNER_TEMP/platform-test.log"
           if [ "$status" -ne 0 ]; then
             grep -iE 'failed at line|error C[0-9]+|error:' "$RUNNER_TEMP/platform-test.log" | head -n 10 | while IFS= read -r line; do echo "::error::$line"; done
+            grep -oE '(registry fixture failed line|machine GUID value test failed line) [0-9]+' "$RUNNER_TEMP/platform-test.log" | head -n 10 | while IFS= read -r line; do echo "::error title=Synthetic GUID test::$line"; done
+            grep -oE 'Test +#[0-9]+: [a-z_]+ +\.*\*\*\*Failed' "$RUNNER_TEMP/platform-test.log" | head -n 10 | while IFS= read -r line; do echo "::error title=Synthetic test::$line"; done
           fi
           exit "$status"
+      - name: Repeat coordinated fallback contention
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/archx-contention-repeat.log"
+          trap 'rm -f "$log"' EXIT
+          if ctest --test-dir build/platform -C Release -R '^private_fallback_coordinated_contention$' --no-tests=error --repeat until-fail:20 --output-on-failure > "$log" 2>&1; then
+            echo '::notice title=Coordinated fallback contention::20 repetitions passed'
+          else
+            echo '::error title=Coordinated fallback contention::A synthetic contention repetition failed; detailed output withheld.'
+            exit 1
+          fi
       - name: Install and relocate synthetic-only ABI consumers
         shell: bash
         run: sh tests/platform/test_install.sh
@@ -95,23 +128,46 @@ jobs:
         if: github.event_name == 'push'
         with:
           node-version: '22'
+      - name: Verify native Node process architecture
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          node -e 'const expected = process.env.RUNNER_ARCH === "ARM64" ? "arm64" : "x64"; if (process.arch !== expected) process.exit(1)'
       - name: Build and load opt-in native collector and bindings
         if: github.event_name == 'push'
         shell: bash
         run: |
           set -eu
-          cmake -S . -B build/native-collector ${{ matrix.cmake_arch }} -DARCHX_LIMITED_NATIVE=ON -DARCHX_RESEARCH_NATIVE_COLLECTORS=ON -DARCHX_RESEARCH_PRIVATE_FALLBACK=ON -DCMAKE_BUILD_TYPE=Release
+          guid_option=OFF
+          if [ "$RUNNER_OS" = Windows ]; then
+            # Verify the separate identifier is still disabled by default before opting in.
+            cmake -S . -B build/native-no-guid ${{ matrix.cmake_arch }} -DARCHX_LIMITED_NATIVE=ON -DARCHX_RESEARCH_NATIVE_COLLECTORS=ON -DARCHX_RESEARCH_PRIVATE_FALLBACK=ON -DCMAKE_BUILD_TYPE=Release
+            cmake --build build/native-no-guid --config Release --parallel 2
+            export ARCHX_NATIVE_LIB="$(cygpath -w "$PWD/build/native-no-guid/Release/archx.dll")"
+            export ARCHX_NATIVE_OS=windows ARCHX_MACHINE_GUID_MODE=disabled
+            python tests/platform/test_native_binding.py
+            npm ci --prefix bindings/node
+            node tests/platform/test_native_binding.cjs
+            guid_option=ON
+            export ARCHX_MACHINE_GUID_MODE=enabled
+          fi
+          cmake -S . -B build/native-collector ${{ matrix.cmake_arch }} -DARCHX_LIMITED_NATIVE=ON -DARCHX_RESEARCH_NATIVE_COLLECTORS=ON -DARCHX_RESEARCH_PRIVATE_FALLBACK=ON -DARCHX_RESEARCH_WINDOWS_MACHINE_GUID="$guid_option" -DCMAKE_BUILD_TYPE=Release
           cmake --build build/native-collector --config Release --parallel 2
           cmake --install build/native-collector --config Release --prefix "$PWD/build/native-install"
           mv build/native-install build/native-relocated
           if [ "$RUNNER_OS" = Windows ]; then
             export ARCHX_NATIVE_LIB="$(cygpath -w "$PWD/build/native-relocated/bin/archx.dll")"
-            export ARCHX_NATIVE_OS=windows
+            export ARCHX_NATIVE_OS=windows ARCHX_EXPECTED_WINDOWS_HOST=x64
+            python tests/platform/verify_windows_arch.py x64 "$ARCHX_NATIVE_LIB" "$(cygpath -w "$PWD/build/native-relocated/bin/archx-probe.exe")"
             python tests/platform/test_native_product.py "$(cygpath -w "$PWD/build/native-relocated/bin/archx-probe.exe")" windows
             python tests/platform/test_native_binding.py
           else
             export ARCHX_NATIVE_LIB="$PWD/build/native-relocated/lib/libarchx.dylib"
             export ARCHX_NATIVE_OS=macos
+            expected=x86_64
+            if [ "$RUNNER_ARCH" = ARM64 ]; then expected=arm64; fi
+            test "$(lipo -archs "$ARCHX_NATIVE_LIB")" = "$expected"
+            test "$(lipo -archs "$PWD/build/native-relocated/bin/archx-probe")" = "$expected"
             python3 tests/platform/test_native_product.py "$PWD/build/native-relocated/bin/archx-probe" macos
             python3 tests/platform/test_native_binding.py
           fi
@@ -181,9 +237,13 @@ jobs:
         include:
           - os: windows-2022
             arch: X64
+          - os: windows-2025
+            arch: X64
           - os: macos-15
             arch: ARM64
           - os: macos-15-intel
+            arch: X64
+          - os: macos-26-intel
             arch: X64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
@@ -226,7 +286,7 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then
             export ARCHX_BINDINGS_ROOT="$(cygpath -w "$PWD/build/native-downloaded")"
             export ARCHX_NATIVE_LIB="$(cygpath -w "$PWD/build/native-downloaded/build/native-relocated/bin/archx.dll")"
-            export ARCHX_NATIVE_OS=windows
+            export ARCHX_NATIVE_OS=windows ARCHX_MACHINE_GUID_MODE=enabled
             run_checked fallback python tests/platform/test_private_fallback.py "$(cygpath -w "$PWD/build/native-downloaded/build/native-relocated/fixtures/archx_private_fallback.exe")" windows
             run_checked cli python tests/platform/test_native_product.py "$(cygpath -w "$PWD/build/native-downloaded/build/native-relocated/bin/archx-probe.exe")" windows
             run_checked python-binding python tests/platform/test_native_binding.py

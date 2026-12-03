@@ -4,8 +4,14 @@
 #include <string.h>
 
 static int fail_collect;
+static unsigned unavailable_mask;
+static ax_signal_status unavailable_status = AX_SIGNAL_UNSUPPORTED;
 static ax_platform_scope scope = AX_PLATFORM_SCOPE_LINUX;
 void ax_test_collector_failure(int value) { fail_collect = value; }
+void ax_test_collector_unavailable(unsigned mask, ax_signal_status status) {
+  unavailable_mask = mask;
+  unavailable_status = status;
+}
 void ax_test_collector_scope(int value) { scope = (ax_platform_scope)value; }
 ax_platform_scope ax_platform_profile_scope(void) { return scope; }
 int ax_platform_collect_selected(ax_signal_set *out, unsigned mask) {
@@ -23,8 +29,9 @@ int ax_platform_collect_selected(ax_signal_set *out, unsigned mask) {
     n = snprintf(signal->value, sizeof signal->value, "synthetic-%zu", i);
     if (n < 0 || (size_t)n >= sizeof signal->value) return -1;
     signal->weight = weights[i];
-    signal->readable = 1;
-    signal->status = AX_SIGNAL_AVAILABLE;
+    signal->readable = !(unavailable_mask & (1u << i));
+    signal->status = signal->readable ? AX_SIGNAL_AVAILABLE : unavailable_status;
+    if (!signal->readable) memset(signal->value, 0, sizeof signal->value);
   }
   return 0;
 }

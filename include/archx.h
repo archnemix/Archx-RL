@@ -29,7 +29,8 @@ typedef enum {
   AX_OK = 0,             /* operation succeeded                       */
   AX_ERR_INVALID = -1,   /* bad argument / malformed config           */
   AX_ERR_NOMEM = -2,     /* allocation failed                         */
-  AX_ERR_INTERNAL = -3   /* unexpected internal failure               */
+  AX_ERR_INTERNAL = -3,  /* unexpected internal failure               */
+  AX_ERR_UNAVAILABLE = -4 /* required profile signal unavailable      */
 } ax_result;
 
 /* Decision returned by ax_check(). */
@@ -53,7 +54,10 @@ uint32_t ax_abi_version(void);
  *     "capacity": 100,                   (max burst tokens)
  *     "refill_per_sec": 10.0,            (tokens regained per second)
  *     "key_scope": "device"              (reserved; currently informational)
- *   }
+ *   },
+ *   "match": {"mode":"threshold", "min_matches":1,
+ *             "signals":{"product_uuid":"required"},
+ *             "require_available":true}  (optional; see profile below)
  * }
  * The complete configuration input, including whitespace, must be at most
  * 65536 bytes. Returns NULL on failure; call ax_last_error() for details.
@@ -87,9 +91,10 @@ ax_result ax_collect_capabilities(const ax_core *core, char **out_json, size_t *
  *  "tier":"full|partial|fallback","app_id":"my-app"}
  * On Linux, if no OS signal is readable (containers, odd sysfs perms), a
  * generated random ID is persisted under $XDG_DATA_HOME/archx/device_id
- * (fallback tier, confidence 10). Opt-in limited Windows/macOS builds do not
- * collect native signals or implement a fallback, so identification fails
- * rather than fabricating an identity. The ABI v1 field `confidence` is a historical name
+ * (fallback tier, confidence 10). Default limited Windows/macOS builds do not
+ * collect native signals or persist a fallback. Separate research flags opt in
+ * to experimental native collectors and private fallback; they are not a
+ * production-support guarantee. The ABI v1 field `confidence` is a historical name
  * for an availability heuristic, NOT a probability, accuracy estimate, proof
  * of identity or fraud-resistance score. For full/partial tiers it is the sum
  * of readable signal weights capped at 100; fallback uses the fixed value 10
@@ -99,9 +104,16 @@ ax_result ax_collect_capabilities(const ax_core *core, char **out_json, size_t *
  */
 ax_result ax_identify(const ax_core *core, char **out_json, size_t *out_len);
 
-/* Capture only policy-selected Linux signals as app-scoped HMAC tokens.
+/* Capture only policy-selected signals as app-scoped HMAC tokens.
  * Store the returned profile securely; it is linkable and not self-authenticating.
- * Unavailable signals are null. The caller frees the output. */
+ * Normally unavailable signals are null. If match.require_available is true,
+ * profile creation instead returns AX_ERR_UNAVAILABLE when a required signal
+ * is missing; ax_last_error() names that signal and a bounded status, never its
+ * value. Strict mode treats every selected signal as required. Threshold mode
+ * permits missing optional signals, even if fewer than min_matches are present.
+ * On failure *out_json is NULL and, when supplied, *out_len is zero. This option
+ * applies to profile capture only; ax_identify has separate fallback semantics.
+ * Older ABI-v1 cores may reject the new config field. Free successful output. */
 ax_result ax_profile(const ax_core *core, char **out_json, size_t *out_len);
 /* Same as ax_profile, with an optional IPv4/IPv6 address from a trusted
  * request context. If ip is not selected it is ignored; if omitted it is
