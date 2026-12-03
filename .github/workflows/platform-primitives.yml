@@ -32,9 +32,7 @@ jobs:
           - os: macos-15-intel
             arch: X64
             cmake_arch: ''
-          - os: macos-26
-            arch: ARM64
-            cmake_arch: ''
+          # macOS 26 ARM64 is tested independently in macos26-native-research.yml.
           - os: macos-26-intel
             arch: X64
             cmake_arch: ''
@@ -245,8 +243,6 @@ jobs:
             arch: ARM64
           - os: macos-15-intel
             arch: X64
-          - os: macos-26
-            arch: ARM64
           - os: macos-26-intel
             arch: X64
     runs-on: ${{ matrix.os }}
