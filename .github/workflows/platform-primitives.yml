@@ -133,7 +133,8 @@ jobs:
       - name: Verify native Node process architecture
         if: github.event_name == 'push'
         shell: bash
-        run: node -e 'const expected = process.env.RUNNER_ARCH === "ARM64" ? "arm64" : "x64"; if (process.arch !== expected) process.exit(1)'
+        run: |
+          node -e 'const expected = process.env.RUNNER_ARCH === "ARM64" ? "arm64" : "x64"; if (process.arch !== expected) process.exit(1)'
       - name: Build and load opt-in native collector and bindings
         if: github.event_name == 'push'
         shell: bash
