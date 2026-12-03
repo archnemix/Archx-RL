@@ -30,11 +30,12 @@ def target_info():
         return 'windows', 'windows-11-x64', str(details.build)
     if os_name == 'Darwin':
         version = platform.mac_ver()[0]
-        if os.geteuid() == 0 or machine not in ('arm64', 'x86_64') or not version.startswith('15.'):
-            raise ValueError('Only non-root macOS 15 ARM64/Intel is in this check')
-        if not all(part.isdigit() for part in version.split('.')):
-            raise ValueError('Unexpected OS version')
-        return 'macos', 'macos-15-' + machine, version
+        parts = version.split('.')
+        if (os.geteuid() == 0 or machine not in ('arm64', 'x86_64') or
+                len(parts) < 2 or parts[0] not in ('15', '26') or
+                not all(part.isdigit() for part in parts)):
+            raise ValueError('Only non-root macOS 15 or 26 ARM64/Intel is in this check')
+        return 'macos', 'macos-' + parts[0] + '-' + machine, version
     raise ValueError('Unsupported host')
 
 
