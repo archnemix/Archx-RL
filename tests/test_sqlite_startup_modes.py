@@ -2,6 +2,7 @@
 import contextlib
 from concurrent.futures import ThreadPoolExecutor
 import io
+import multiprocessing
 import os
 from pathlib import Path
 import sys
@@ -19,6 +20,13 @@ from signal_validation import synthetic_signal
 
 SECRET = b'synthetic-startup-secret-at-least-32-bytes'
 REQUEST = {'signals': {'machine_id': synthetic_signal('machine_id', 'startup-mode')}}
+
+
+def exit_before_initialization(path):
+    # The real constructor has created the file, but no SQLite schema exists.
+    with patch.object(SQLiteEngine, '_initialize', side_effect=lambda created: os._exit(71)):
+        SQLiteEngine(path, policy(), SECRET, open_mode='create-new')
+    os._exit(72)
 
 
 class FakeServer:
@@ -100,6 +108,24 @@ class StartupModesTests(unittest.TestCase):
         self.assertEqual(results.count('created'), 1)
         self.assertEqual(results.count('rejected'), 7)
         SQLiteEngine(self.path, self.settings, SECRET, open_mode='open-existing')
+
+    def test_process_exit_during_first_initialization_fails_closed(self):
+        ctx = multiprocessing.get_context('spawn')
+        child = ctx.Process(target=exit_before_initialization, args=(self.path,))
+        child.start()
+        try:
+            child.join(20)
+            self.assertFalse(child.is_alive())
+            self.assertEqual(child.exitcode, 71)
+        finally:
+            if child.is_alive():
+                child.terminate()
+                child.join(15)
+        self.assertTrue(self.path.is_file())
+        with self.assertRaises(ValueError):
+            SQLiteEngine(self.path, policy(), SECRET)
+        with self.assertRaises(FileExistsError):
+            SQLiteEngine(self.path, policy(), SECRET, open_mode='create-new')
 
     def test_explicit_legacy_mode_still_creates_a_missing_database(self):
         SQLiteEngine(self.path, self.settings, SECRET, open_mode='create-or-open')
