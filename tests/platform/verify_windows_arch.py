@@ -1,5 +1,6 @@
 """Check Windows process and PE architectures; never inspect device identifiers."""
 import ctypes
+import os
 import struct
 import sys
 from ctypes import wintypes
@@ -24,7 +25,8 @@ labels = {0xaa64: 'arm64', 0x8664: 'x64', 0x14c: 'x86', 0: 'unknown'}
 native_label = labels.get(native_machine.value, 'other')
 wow_label = labels.get(process_machine.value, 'other')
 print('::notice title=Python architecture::host=' + native_label + '; wow-report=' + wow_label)
-if native_machine.value != 0xaa64:
+expected_host = {'x64': 0x8664, 'arm64': 0xaa64}.get(os.environ.get('ARCHX_EXPECTED_WINDOWS_HOST', 'arm64'))
+if expected_host is None or native_machine.value != expected_host:
     raise SystemExit('Windows architecture check: VM architecture mismatch')
 # x64 emulation on ARM64 may report UNKNOWN as not WOW64. Check the PE of
 # this running interpreter instead of treating UNKNOWN as native ARM64.
@@ -40,4 +42,4 @@ for filename in [sys.executable] + sys.argv[2:]:
         signature = f.read(6)
         if len(signature) != 6 or signature[:4] != b'PE\0\0' or struct.unpack_from('<H', signature, 4)[0] != expected:
             raise SystemExit('Windows architecture check: artifact architecture mismatch')
-print('Windows 11 ARM VM: expected ' + sys.argv[1] + ' process and artifact architectures verified')
+print('Windows VM: expected ' + sys.argv[1] + ' process and artifact architectures verified')
