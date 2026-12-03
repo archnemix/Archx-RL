@@ -161,7 +161,8 @@ def main():
     parser.add_argument('--connection-rate',type=float,default=25,help='global admitted connection tokens per second')
     parser.add_argument('--connection-burst',type=int,default=50,help='global connection token burst')
     parser.add_argument('--connection-deadline',type=float,default=15,help='absolute socket lifetime in seconds (max 300)')
-    parser.add_argument('--preset',choices=list(PRESETS),default='basic'); parser.add_argument('--config',help='JSON policy override file'); parser.add_argument('--geo',help='JSON list of trusted CIDR timezone mappings'); parser.add_argument('--db',help='private SQLite database file (requires ARCHX_DEMO_SECRET of at least 32 bytes)')
+    parser.add_argument('--preset',choices=list(PRESETS),default='basic'); parser.add_argument('--config',help='JSON policy override file'); parser.add_argument('--geo',help='JSON list of trusted CIDR timezone mappings'); parser.add_argument('--db',help='existing private SQLite database file (requires ARCHX_DEMO_SECRET of at least 32 bytes)')
+    parser.add_argument('--initialize-db', action='store_true', help='explicitly create a new database; fails if the path already exists')
     parser.add_argument('--trusted-proxy',action='append',default=[],help='trusted proxy CIDR; must overwrite X-Forwarded-For with one client address')
     parser.add_argument('--sealed-private-key',help='private 32-byte hex key file; requires encrypted check requests')
     parser.add_argument('--reputation-cache',help='IPsum cache populated by refresh_reputation.py')
@@ -177,7 +178,16 @@ def main():
     override=json.loads(Path(args.config).read_text()) if args.config else None
     geo=load_geo(json.loads(Path(args.geo).read_text())) if args.geo else []
     secret=os.getenv('ARCHX_DEMO_SECRET','').encode() or None
-    engine = SQLiteEngine(args.db, policy(args.preset,override), secret=secret, geo=geo) if args.db else Engine(policy(args.preset,override),secret=secret,geo=geo)
+    if args.initialize_db and not args.db:
+        parser.error('--initialize-db requires --db')
+    try:
+        engine = (SQLiteEngine(args.db, policy(args.preset,override), secret=secret, geo=geo,
+                               open_mode='create-new' if args.initialize_db else 'open-existing')
+                  if args.db else Engine(policy(args.preset,override),secret=secret,geo=geo))
+    except FileNotFoundError:
+        parser.error('Database not found; use --initialize-db only for a deliberately new database')
+    except FileExistsError:
+        parser.error('Database already exists; omit --initialize-db to open it')
     try:
         httpd=BoundedDemoServer((args.host,args.port),Handler,max_connections=args.max_connections,
             connection_rate=args.connection_rate,connection_burst=args.connection_burst,

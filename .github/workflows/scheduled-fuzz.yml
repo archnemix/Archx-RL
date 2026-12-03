@@ -5,7 +5,6 @@ on:
     - cron: '19 4 * * 2'
   workflow_dispatch:
   push:
-    branches: [arena/328e63a8-archx-rl]
     paths:
       - '.github/workflows/scheduled-fuzz.yml'
       - 'tests/fuzz_smbios*'
