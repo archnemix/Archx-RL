@@ -11,6 +11,13 @@ on:
       - 'tests/fuzz_core*'
       - 'tests/fuzz_python*'
       - 'tests/requirements-fuzz.txt'
+      - 'tests/platform/synthetic_collector.c'
+      - 'src/**'
+      - 'include/**'
+      - 'demo/signal_validation.py'
+      - 'demo/sealed_payload.py'
+      - 'demo/security.py'
+      - 'demo/requirements-secure.txt'
 permissions:
   contents: read
 concurrency:
