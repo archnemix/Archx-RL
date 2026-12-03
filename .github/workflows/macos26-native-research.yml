@@ -1,0 +1,130 @@
+# Dedicated native macOS 26 ARM64 evidence on disposable hosted VMs only.
+# Never run host identifier collection on untrusted pull requests.
+name: macOS 26 native ARM research
+on:
+  push:
+permissions:
+  contents: read
+concurrency:
+  group: macos26-native-research-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    name: macOS 26 ARM64 native build and tests
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Verify native host and processes
+        shell: bash
+        run: |
+          set -eu
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = macOS
+          test "$RUNNER_ARCH" = ARM64
+          test "$(uname -m)" = arm64
+          python3 -c 'import os,platform; assert os.geteuid() != 0 and platform.machine() == "arm64"'
+          node -e 'if (process.arch !== "arm64") process.exit(1)'
+      - name: Synthetic conformance and contention
+        env:
+          ARCHX_TEST_PRIVILEGED_OWNERSHIP: '1'
+        run: |
+          cmake -S tests/platform -B build/platform
+          cmake --build build/platform --parallel 2
+          ctest --test-dir build/platform --output-on-failure
+          ctest --test-dir build/platform -R '^private_fallback_coordinated_contention$' --no-tests=error --repeat until-fail:20 --output-on-failure
+      - name: Build and exercise relocated native core, CLI and bindings
+        shell: bash
+        env:
+          ARCHX_NATIVE_OS: macos
+        run: |
+          set -eu
+          cmake -S . -B build/native -DARCHX_LIMITED_NATIVE=ON -DARCHX_RESEARCH_NATIVE_COLLECTORS=ON -DARCHX_RESEARCH_PRIVATE_FALLBACK=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/native --parallel 2
+          cmake --install build/native --prefix "$PWD/build/native-relocated"
+          export ARCHX_NATIVE_LIB="$PWD/build/native-relocated/lib/libarchx.dylib"
+          probe="$PWD/build/native-relocated/bin/archx-probe"
+          test "$(lipo -archs "$ARCHX_NATIVE_LIB")" = arm64
+          test "$(lipo -archs "$probe")" = arm64
+          npm ci --prefix bindings/node --no-audit --no-fund
+          log="$RUNNER_TEMP/archx-native-check.log"
+          trap 'rm -f "$log"' EXIT
+          run_checked() {
+            label="$1"; shift
+            if "$@" > "$log" 2>&1; then
+              echo "Native macOS $label: passed"
+            else
+              echo "::error::Native macOS $label failed; output withheld to protect host data"
+              return 1
+            fi
+          }
+          run_checked cli python3 tests/platform/test_native_product.py "$probe" macos
+          run_checked python-binding python3 tests/platform/test_native_binding.py
+          run_checked node-binding node tests/platform/test_native_binding.cjs
+          mkdir -p build/native-relocated/fixtures
+          cp build/platform/archx_private_fallback build/native-relocated/fixtures/
+      - name: Upload research artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos26-arm-native
+          path: |
+            build/native-relocated/
+            bindings/python/
+            bindings/node/
+            !bindings/node/node_modules/
+          if-no-files-found: error
+          retention-days: 1
+  downloaded:
+    name: macOS 26 ARM64 downloaded artifact
+    needs: build
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: macos26-arm-native
+          path: build/downloaded
+      - name: Verify and load downloaded artifact
+        shell: bash
+        env:
+          ARCHX_NATIVE_OS: macos
+        run: |
+          set -eu
+          test "$RUNNER_ARCH" = ARM64
+          test "$(uname -m)" = arm64
+          python3 -c 'import os,platform; assert os.geteuid() != 0 and platform.machine() == "arm64"'
+          node -e 'if (process.arch !== "arm64") process.exit(1)'
+          export ARCHX_BINDINGS_ROOT="$PWD/build/downloaded"
+          export ARCHX_NATIVE_LIB="$ARCHX_BINDINGS_ROOT/build/native-relocated/lib/libarchx.dylib"
+          probe="$ARCHX_BINDINGS_ROOT/build/native-relocated/bin/archx-probe"
+          fixture="$ARCHX_BINDINGS_ROOT/build/native-relocated/fixtures/archx_private_fallback"
+          chmod +x "$probe" "$fixture"
+          test "$(lipo -archs "$ARCHX_NATIVE_LIB")" = arm64
+          test "$(lipo -archs "$probe")" = arm64
+          npm ci --prefix "$ARCHX_BINDINGS_ROOT/bindings/node" --no-audit --no-fund
+          log="$RUNNER_TEMP/archx-downloaded-check.log"
+          trap 'rm -f "$log"' EXIT
+          run_checked() {
+            label="$1"; shift
+            if "$@" > "$log" 2>&1; then
+              echo "Downloaded macOS $label: passed"
+            else
+              echo "::error::Downloaded macOS $label failed; output withheld to protect host data"
+              return 1
+            fi
+          }
+          run_checked fallback python3 tests/platform/test_private_fallback.py "$fixture" posix
+          run_checked cli python3 tests/platform/test_native_product.py "$probe" macos
+          run_checked python-binding python3 tests/platform/test_native_binding.py
+          run_checked node-binding node tests/platform/test_native_binding.cjs
