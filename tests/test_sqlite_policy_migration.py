@@ -31,7 +31,7 @@ class PolicyMigrationTests(unittest.TestCase):
         self.engine = self.open(self.old_policy)
 
     def open(self, settings):
-        return SQLiteEngine(self.path, settings, SECRET, clock=lambda: NOW)
+        return SQLiteEngine(self.path, settings, SECRET, open_mode='create-or-open', clock=lambda: NOW)
 
     @staticmethod
     def request(seed):
@@ -141,7 +141,7 @@ except ReplayUnavailable:
         for number, sql in enumerate(alterations):
             with self.subTest(alteration=sql):
                 path = str(Path(self.tmp.name) / ('altered-' + str(number)))
-                engine = SQLiteEngine(path, self.old_policy, SECRET, clock=lambda: NOW)
+                engine = SQLiteEngine(path, self.old_policy, SECRET, open_mode='create-or-open', clock=lambda: NOW)
                 with sqlite3.connect(path) as con:
                     con.execute(sql)
                     before = tuple(con.execute('SELECT name,value FROM meta ORDER BY name'))
@@ -194,7 +194,7 @@ except ReplayUnavailable:
     def test_versioned_policy_roundtrip_keeps_version_and_state(self):
         path = str(Path(self.tmp.name) / 'versioned.sqlite')
         def open_version(settings, version='v1'):
-            return VersionedSQLiteEngine(path, settings, SECRET, key_version=version,
+            return VersionedSQLiteEngine(path, settings, SECRET, open_mode='create-or-open', key_version=version,
                                          clock=lambda: NOW)
         original = open_version(self.old_policy)
         peer = '192.0.2.8'
@@ -219,7 +219,7 @@ except ReplayUnavailable:
         generation = current._policy_epoch
         replacement = b'synthetic-replacement-secret-0123456789'
         rotate_empty_key(current, replacement)
-        rekeyed = SQLiteEngine(self.path, target, replacement, clock=lambda: NOW)
+        rekeyed = SQLiteEngine(self.path, target, replacement, open_mode='create-or-open', clock=lambda: NOW)
         self.assertNotEqual(rekeyed._policy_epoch, generation)
         self.assertEqual(current.check(self.request('old-key'), '192.0.2.1')['decision'], 'storage_error')
         self.assertEqual(rekeyed.check(self.request('new-key'), '192.0.2.1')['decision'], 'allow')
@@ -311,7 +311,7 @@ except ReplayUnavailable:
         original = policy(override={'max_requests': 5, 'ip_max_requests': 4,
                                     'device_max_requests': 3, 'ip_challenge_after': 2})
         # Create a separate store with explicit overrides.
-        other = SQLiteEngine(str(Path(self.tmp.name) / 'other.sqlite'), original, SECRET)
+        other = SQLiteEngine(str(Path(self.tmp.name) / 'other.sqlite'), original, SECRET, open_mode='create-or-open')
         for candidate in (
             policy(override={'max_requests': 5, 'ip_max_requests': 5, 'device_max_requests': 3, 'ip_challenge_after': 2}),
             policy(override={'max_requests': 5, 'ip_max_requests': 4, 'device_max_requests': 4, 'ip_challenge_after': 2}),

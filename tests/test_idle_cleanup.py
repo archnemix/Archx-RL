@@ -30,7 +30,7 @@ class CleanupTests(unittest.TestCase):
         for mode in ('memory','sqlite'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 now=[1000]; settings=policy(override={'max_requests':1000,'window_seconds':60,'history_seconds':60})
-                e=Engine(settings,secret=SECRET,clock=lambda:now[0]) if mode=='memory' else SQLiteEngine(Path(tmp)/'state.sqlite',settings,SECRET,clock=lambda:now[0])
+                e=Engine(settings,secret=SECRET,clock=lambda:now[0]) if mode=='memory' else SQLiteEngine(Path(tmp)/'state.sqlite',settings,SECRET, open_mode='create-or-open',clock=lambda:now[0])
                 for i in range(130): self.assertEqual(e.check(body(i),'192.0.2.1')['decision'],'allow')
                 now[0]=1030
                 self.assertEqual(e.check(body('live'),'198.51.100.1')['decision'],'allow')
@@ -45,7 +45,7 @@ class CleanupTests(unittest.TestCase):
 
     def test_sqlite_fault_rolls_back_batch_and_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:
-            now=[1000]; e=SQLiteEngine(Path(tmp)/'state.sqlite',policy(override={'history_seconds':60}),SECRET,clock=lambda:now[0])
+            now=[1000]; e=SQLiteEngine(Path(tmp)/'state.sqlite',policy(override={'history_seconds':60}),SECRET, open_mode='create-or-open',clock=lambda:now[0])
             e.check(body('old'),'192.0.2.1'); before=counts(e,'sqlite'); now[0]=1100
             with patch.object(e,'_prune_observations',side_effect=sqlite3.OperationalError('synthetic private failure')):
                 with self.assertRaises(sqlite3.OperationalError): e.cleanup_expired()
@@ -57,7 +57,7 @@ class CleanupTests(unittest.TestCase):
         for mode in ('memory','sqlite'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 now=[1000]; settings=policy(override={'max_requests':1000,'window_seconds':1,'history_seconds':60})
-                e=Engine(settings,secret=SECRET,clock=lambda:now[0]) if mode=='memory' else SQLiteEngine(Path(tmp)/'state.sqlite',settings,SECRET,clock=lambda:now[0])
+                e=Engine(settings,secret=SECRET,clock=lambda:now[0]) if mode=='memory' else SQLiteEngine(Path(tmp)/'state.sqlite',settings,SECRET, open_mode='create-or-open',clock=lambda:now[0])
                 for i in range(100): e.check(body(i),'192.0.2.1')
                 now[0]=1060
                 with ThreadPoolExecutor(max_workers=8) as pool: list(pool.map(lambda _:e.cleanup_expired(),range(8)))

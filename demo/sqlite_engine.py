@@ -73,10 +73,10 @@ def metadata_matches(con, expected):
 
 
 class SQLiteEngine(Engine):
-    def __init__(self, db_path, settings, secret, *, open_mode='create-or-open', **kwargs):
-        # Existing programmatic callers retain the historical create-or-open
-        # behavior. Service entrypoints should explicitly choose open-existing
-        # on restart or create-new for one-time initialization.
+    def __init__(self, db_path, settings, secret, *, open_mode='open-existing', **kwargs):
+        # Initialization is explicit: a missing file must not silently create
+        # a fresh quota store on restart. create-or-open is a compatibility
+        # option and can reset state if a missing file was not intentional.
         if open_mode not in ('open-existing', 'create-new', 'create-or-open'):
             raise ValueError('Invalid SQLite open mode')
         if not isinstance(secret, bytes) or len(secret) < 32:

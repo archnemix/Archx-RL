@@ -34,7 +34,7 @@ class QuarantineTests(unittest.TestCase):
         self.request = {'signals': {'machine_id': synthetic_signal('machine_id', 'quarantine')}}
 
     def open(self, path, secret=SECRET, settings=None):
-        return SQLiteEngine(path, settings or self.settings, secret, clock=lambda: self.now[0])
+        return SQLiteEngine(path, settings or self.settings, secret, open_mode='create-or-open', clock=lambda: self.now[0])
 
     def restore(self, **kwargs):
         return restore_after_quarantine(kwargs.get('backup', self.backup), kwargs.get('manifest', self.manifest),

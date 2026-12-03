@@ -113,7 +113,7 @@ class MetricsTests(unittest.TestCase):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 metrics=ServiceMetrics()
                 settings=policy(override={'max_requests':10})
-                engine=Engine(settings,secret=b'synthetic',metrics=metrics) if mode=='memory' else SQLiteEngine(Path(tmp)/'state.sqlite',settings,b'synthetic-secret-at-least-32-bytes!!',metrics=metrics)
+                engine=Engine(settings,secret=b'synthetic',metrics=metrics) if mode=='memory' else SQLiteEngine(Path(tmp)/'state.sqlite',settings,b'synthetic-secret-at-least-32-bytes!!', open_mode='create-or-open',metrics=metrics)
                 holder=None
                 if mode=='memory': engine.lock.acquire()
                 else:

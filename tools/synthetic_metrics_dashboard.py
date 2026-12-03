@@ -46,7 +46,7 @@ def exercise():
     adapter=RequestService(Engine(policy(),secret=b'synthetic-example-secret',metrics=metrics), turnstile=BrokenTurnstile(),metrics=metrics)
     assert adapter.check(body,'198.51.100.1')['reason']=='turnstile_unavailable'
     with tempfile.TemporaryDirectory() as tmp:
-        persistent=SQLiteEngine(Path(tmp)/'state.sqlite',policy(),b'synthetic-secret-at-least-32-bytes!!',metrics=metrics)
+        persistent=SQLiteEngine(Path(tmp)/'state.sqlite',policy(),b'synthetic-secret-at-least-32-bytes!!', open_mode='create-or-open',metrics=metrics)
         with patch.object(persistent,'connect',side_effect=__import__('sqlite3').OperationalError('synthetic private storage fault')):
             assert RequestService(persistent,metrics=metrics).check(body,'203.0.113.1')['decision']=='storage_error'
     # Inject one synthetic wait to exercise the alert; not a measured latency.

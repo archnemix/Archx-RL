@@ -36,7 +36,7 @@ class FrozenBackupTests(unittest.TestCase):
         self.request = {'signals': {'machine_id': synthetic_signal('machine_id', 'frozen')}}
 
     def open(self, path, secret=SECRET):
-        return SQLiteEngine(path, self.settings, secret, clock=lambda: self.now[0])
+        return SQLiteEngine(path, self.settings, secret, open_mode='create-or-open', clock=lambda: self.now[0])
 
     def frozen(self, path):
         with sqlite3.connect(path) as con:
@@ -79,7 +79,7 @@ class FrozenBackupTests(unittest.TestCase):
         source = self.root / 'lifecycle-source'
         target = self.root / 'lifecycle-restored'
         def open_at(path, settings):
-            return SQLiteEngine(path, settings, SECRET, clock=lambda: self.now[0])
+            return SQLiteEngine(path, settings, SECRET, open_mode='create-or-open', clock=lambda: self.now[0])
         first = open_at(source, old)
         replay = SQLiteReplay(first, ttl=120)
         pending, consumed = replay.issue(PEER), replay.issue(PEER)

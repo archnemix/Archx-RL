@@ -35,7 +35,7 @@ class VersionedBackupTests(unittest.TestCase):
         self.replay = SQLiteReplay(self.engine)
 
     def open(self, path, version='v1'):
-        return VersionedSQLiteEngine(path, self.settings, SECRET, key_version=version, clock=lambda:self.now[0])
+        return VersionedSQLiteEngine(path, self.settings, SECRET, open_mode='create-or-open', key_version=version, clock=lambda:self.now[0])
 
     def test_frozen_restore_requires_exact_version_and_preserves_active_state(self):
         self.assertEqual(self.engine.check(self.request, PEER)['decision'], 'allow')

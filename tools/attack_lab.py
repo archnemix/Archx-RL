@@ -34,9 +34,9 @@ def report():
         path=str(Path(directory)/'synthetic.sqlite')
         p=policy(override={'max_requests':1})
         secret=b'synthetic-attack-restart-secret-012345'
-        e=SQLiteEngine(path,p,secret,clock=lambda:1700000000.0)
+        e=SQLiteEngine(path,p,secret, open_mode='create-or-open',clock=lambda:1700000000.0)
         first=hit(e,'user-a','same-machine','192.0.2.1')
-        e=SQLiteEngine(path,p,secret,clock=lambda:1700000000.0)
+        e=SQLiteEngine(path,p,secret, open_mode='create-or-open',clock=lambda:1700000000.0)
         restarted=hit(e,'user-b','same-machine','192.0.2.1')
         out.append({'scenario':'rotate account after persistent backend restart','first':first,'after_restart':restarted,'expected':'SQLite preserves the active IP and machine buckets across restart'})
     assert out[-1]['first']=='allow' and out[-1]['after_restart']=='rate_limited'

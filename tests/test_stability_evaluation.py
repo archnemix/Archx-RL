@@ -41,7 +41,7 @@ class StabilityEvaluationTests(unittest.TestCase):
             for i,scenario in enumerate(SCENARIOS):
                 first,second,ip1,ip2,_=sample(scenario,rng,i)
                 memory=Engine(settings,secret=b'synthetic-stability-secret',clock=lambda:1000)
-                disk=SQLiteEngine(Path(tmp)/f'{i}.sqlite',settings,b'synthetic-stability-secret-32-bytes!',clock=lambda:1000)
+                disk=SQLiteEngine(Path(tmp)/f'{i}.sqlite',settings,b'synthetic-stability-secret-32-bytes!', open_mode='create-or-open',clock=lambda:1000)
                 for signals,ip in ((first,ip1),(second,ip2)):
                     left=memory.check({'signals':signals},ip); right=disk.check({'signals':signals},ip)
                     self.assertEqual((left['decision'],left['relation']),(right['decision'],right['relation']))

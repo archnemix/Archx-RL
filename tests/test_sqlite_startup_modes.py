@@ -50,6 +50,8 @@ class StartupModesTests(unittest.TestCase):
 
     def test_missing_database_cannot_be_opened_or_silently_created(self):
         with self.assertRaises(FileNotFoundError):
+            SQLiteEngine(self.path, self.settings, SECRET)
+        with self.assertRaises(FileNotFoundError):
             SQLiteEngine(self.path, self.settings, SECRET, open_mode='open-existing')
         self.assertFalse(self.path.exists())
         with self.assertRaises(SystemExit) as error:
@@ -83,7 +85,7 @@ class StartupModesTests(unittest.TestCase):
         self.assertEqual(engine.check(REQUEST, '192.0.2.1')['decision'], 'allow')
         self.path.unlink()
         with self.assertRaises(FileNotFoundError):
-            SQLiteEngine(self.path, self.settings, SECRET, open_mode='open-existing', clock=lambda: 1000)
+            SQLiteEngine(self.path, self.settings, SECRET, clock=lambda: 1000)
         self.assertFalse(self.path.exists())
 
     def test_simultaneous_create_new_only_one_succeeds(self):
@@ -99,9 +101,13 @@ class StartupModesTests(unittest.TestCase):
         self.assertEqual(results.count('rejected'), 7)
         SQLiteEngine(self.path, self.settings, SECRET, open_mode='open-existing')
 
+    def test_explicit_legacy_mode_still_creates_a_missing_database(self):
+        SQLiteEngine(self.path, self.settings, SECRET, open_mode='create-or-open')
+        self.assertTrue(self.path.is_file())
+
     def test_versioned_engine_can_use_explicit_modes(self):
         with self.assertRaises(FileNotFoundError):
-            VersionedSQLiteEngine(self.path, self.settings, SECRET, key_version='v1', open_mode='open-existing')
+            VersionedSQLiteEngine(self.path, self.settings, SECRET, key_version='v1')
         VersionedSQLiteEngine(self.path, self.settings, SECRET, key_version='v1', open_mode='create-new')
         with self.assertRaises(FileExistsError):
             VersionedSQLiteEngine(self.path, self.settings, SECRET, key_version='v1', open_mode='create-new')

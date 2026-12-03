@@ -88,7 +88,7 @@ def run(mode, workers, per_worker, quota):
             engine = Engine(settings, secret=b'synthetic-contention-only', clock=lambda:1000)
             engine.lock = ProfiledLock(recorder)
         else:
-            engine = SQLiteEngine(Path(directory)/'state.sqlite', settings, b'synthetic-contention-only-secret-32-bytes', clock=lambda:1000)
+            engine = SQLiteEngine(Path(directory)/'state.sqlite', settings, b'synthetic-contention-only-secret-32-bytes', open_mode='create-or-open', clock=lambda:1000)
             connect = engine.connect
             engine.connect = lambda: ProfiledConnection(connect(), recorder)
         barrier = threading.Barrier(workers)

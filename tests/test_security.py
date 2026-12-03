@@ -37,13 +37,13 @@ class SecurityTests(unittest.TestCase):
             signal=synthetic_signal('machine_id','secret'); ip='192.0.2.31'
             for mode in ('hash','raw'):
                 path=os.path.join(d,mode)
-                settings=policy(override={'ip_storage':mode}); e=SQLiteEngine(path,settings,secret=b's'*32)
+                settings=policy(override={'ip_storage':mode}); e=SQLiteEngine(path,settings, open_mode='create-or-open',secret=b's'*32)
                 e.check({'signals':{'machine_id':signal}},ip)
                 with e.connect() as con: rows=str(con.execute('select name,token from signals').fetchall())+str(con.execute('select key from windows').fetchall())
                 self.assertNotIn(signal,rows);self.assertEqual(ip in rows,mode=='raw')
                 self.assertEqual(e.check({'signals':{'machine_id':signal}},ip)['relation'],'related')
                 if mode=='raw':
-                    with self.assertRaises(ValueError): SQLiteEngine(path,policy(),secret=b's'*32)
+                    with self.assertRaises(ValueError): SQLiteEngine(path,policy(), open_mode='create-or-open',secret=b's'*32)
             with self.assertRaises(ValueError):policy(override={'machine_id_storage':'raw'})
             with self.assertRaises(ValueError):policy(override={'ip_storage':'raw-all'})
     def test_feed_refresh_cache_staleness_and_failed_update(self):
@@ -116,7 +116,7 @@ class ServiceIntegrationTests(unittest.TestCase):
         body={'signals':{'machine_id':synthetic_signal('machine_id','parallel')}}
         with tempfile.TemporaryDirectory() as d:
             settings=policy(override={'max_requests':5})
-            engines=[Engine(settings,secret=b'x'*32),SQLiteEngine(os.path.join(d,'db'),settings,b'x'*32)]
+            engines=[Engine(settings,secret=b'x'*32),SQLiteEngine(os.path.join(d,'db'),settings,b'x'*32, open_mode='create-or-open')]
             for engine in engines:
                 with self.subTest(engine=type(engine).__name__):
                     service=RequestService(engine)
@@ -135,7 +135,7 @@ class ServiceIntegrationTests(unittest.TestCase):
             def lookup(self,ip): return {'status':'listed'}
         with tempfile.TemporaryDirectory() as d:
             settings=policy(override={'max_requests':1})
-            engines=[Engine(settings,secret=b'x'*32),SQLiteEngine(os.path.join(d,'db'),settings,b'x'*32)]
+            engines=[Engine(settings,secret=b'x'*32),SQLiteEngine(os.path.join(d,'db'),settings,b'x'*32, open_mode='create-or-open')]
             for engine in engines:
                 with self.subTest(engine=type(engine).__name__):
                     verifier=Verifier();service=RequestService(engine,turnstile=verifier)

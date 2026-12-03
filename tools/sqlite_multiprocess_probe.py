@@ -24,7 +24,7 @@ PEER='192.0.2.1'
 
 def worker(path, kind, iterations, nonce, barrier, queue):
     try:
-        engine=SQLiteEngine(path,SETTINGS,SECRET,clock=lambda:1000)
+        engine=SQLiteEngine(path,SETTINGS,SECRET, open_mode='create-or-open',clock=lambda:1000)
         replay=SQLiteReplay(engine) if kind=='replay' else None
         barrier.wait(30)
         start=time.monotonic()
@@ -48,7 +48,7 @@ def run(iterations=100):
     ctx=mp.get_context('spawn')
     with tempfile.TemporaryDirectory(prefix='archx-sqlite-probe-') as tmp:
         path=str(Path(tmp)/'synthetic.sqlite')
-        engine=SQLiteEngine(path,SETTINGS,SECRET,clock=lambda:1000)
+        engine=SQLiteEngine(path,SETTINGS,SECRET, open_mode='create-or-open',clock=lambda:1000)
         replay=SQLiteReplay(engine); nonce=replay.issue(PEER)
         kinds=['writer']*4+['reader']*2+['replay']*2
         barrier=ctx.Barrier(len(kinds)); queue=ctx.Queue()

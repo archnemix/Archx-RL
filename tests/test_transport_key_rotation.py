@@ -72,7 +72,7 @@ class TransportRotationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = str(Path(tmp) / 'state.sqlite')
             def service(keys):
-                engine = SQLiteEngine(path, settings, secret, clock=lambda: 1700000000.0)
+                engine = SQLiteEngine(path, settings, secret, open_mode='create-or-open', clock=lambda: 1700000000.0)
                 return RequestService(engine, sealed_key=TransportKeyRing(keys), replay=SQLiteReplay(engine))
             old = service({'old': bytes(self.old)})
             new = service({'new': bytes(self.new)})
@@ -102,7 +102,7 @@ class TransportRotationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = str(Path(tmp) / 'state.sqlite')
             def service(version, key, ring):
-                engine = VersionedSQLiteEngine(path, settings, key, key_version=version, clock=lambda: now[0])
+                engine = VersionedSQLiteEngine(path, settings, key, open_mode='create-or-open', key_version=version, clock=lambda: now[0])
                 return RequestService(engine, sealed_key=TransportKeyRing(ring), replay=SQLiteReplay(engine))
             old = service('pseudonym-1', secret, {'old': bytes(self.old)})
             nonce = old.challenge(peer)['nonce']
@@ -130,7 +130,7 @@ class TransportRotationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = str(Path(tmp) / 'state.sqlite')
             def service(keys):
-                engine = SQLiteEngine(path, settings, secret, clock=lambda: 1700000000.0)
+                engine = SQLiteEngine(path, settings, secret, open_mode='create-or-open', clock=lambda: 1700000000.0)
                 return RequestService(engine, sealed_key=TransportKeyRing(keys), replay=SQLiteReplay(engine))
             def box(gate, peer, name, key, seed, nonce=None):
                 nonce = nonce or gate.challenge(peer)['nonce']

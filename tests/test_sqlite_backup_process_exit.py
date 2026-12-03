@@ -25,7 +25,7 @@ BODY = {'signals': {'machine_id': synthetic_signal('machine_id', 'backup-exit')}
 
 
 def crash_after_freeze(path, backup, anchor):
-    engine = SQLiteEngine(path, SETTINGS, SECRET, clock=lambda: 1000)
+    engine = SQLiteEngine(path, SETTINGS, SECRET, open_mode='create-or-open', clock=lambda: 1000)
     connect = engine.connect
     class ExitAfterCommit:
         def __init__(self, con): self.con = con
@@ -40,7 +40,7 @@ def crash_after_freeze(path, backup, anchor):
 
 def crash_after_anchor_unlink(path, anchor):
     import frozen_backup
-    engine = SQLiteEngine(path, SETTINGS, SECRET, clock=lambda: 1000)
+    engine = SQLiteEngine(path, SETTINGS, SECRET, open_mode='create-or-open', clock=lambda: 1000)
     unlink = frozen_backup.os.unlink
     def interrupted_unlink(name, *args, **kwargs):
         unlink(name, *args, **kwargs)
@@ -70,7 +70,7 @@ class FrozenBackupProcessExitTests(unittest.TestCase):
         anchor_dir.mkdir(mode=0o700)
         self.path, self.backup = root / 'state.sqlite', root / 'backup.sqlite'
         self.anchor = anchor_dir / 'anchor'
-        self.engine = SQLiteEngine(self.path, SETTINGS, SECRET, clock=lambda: 1000)
+        self.engine = SQLiteEngine(self.path, SETTINGS, SECRET, open_mode='create-or-open', clock=lambda: 1000)
         self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
         self.nonce = SQLiteReplay(self.engine).issue(PEER)
 
@@ -80,7 +80,7 @@ class FrozenBackupProcessExitTests(unittest.TestCase):
             self.assertIsNotNone(con.execute('SELECT 1 FROM meta WHERE name=?', (BACKUP_FREEZE_MARKER,)).fetchone())
             self.assertEqual(con.execute('SELECT COUNT(*) FROM replay_challenges_v1').fetchone()[0], 1)
             self.assertEqual(con.execute('SELECT COUNT(*) FROM windows').fetchone()[0], 2)
-        restarted = SQLiteEngine(self.path, SETTINGS, SECRET, clock=lambda: 1000)
+        restarted = SQLiteEngine(self.path, SETTINGS, SECRET, open_mode='create-or-open', clock=lambda: 1000)
         self.assertEqual(restarted.check(BODY, PEER)['decision'], 'storage_error')
         with self.assertRaises(ReplayUnavailable): SQLiteReplay(restarted)
         with self.assertRaises(FileNotFoundError): resume_frozen(restarted, self.anchor)

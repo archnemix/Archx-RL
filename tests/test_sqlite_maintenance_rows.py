@@ -45,7 +45,7 @@ class MaintenanceRowTests(unittest.TestCase):
                 anchor_dir.mkdir(mode=0o700)
                 path, backup, anchor = root / 'db', root / 'backup', anchor_dir / 'anchor'
                 settings = policy(override={'max_requests': 5})
-                engine = SQLiteEngine(path, settings, SECRET, clock=lambda: NOW)
+                engine = SQLiteEngine(path, settings, SECRET, open_mode='create-or-open', clock=lambda: NOW)
                 peer = '192.0.2.42'
                 request = {'signals': {'machine_id': synthetic_signal('machine_id', 'maintenance')}}
                 self.assertEqual(engine.check(request, peer)['decision'], 'allow')
@@ -72,11 +72,11 @@ class MaintenanceRowTests(unittest.TestCase):
             root = Path(tmp)
             (root / 'anchors').mkdir(mode=0o700)
             settings = policy(override={'max_requests': 5})
-            engine = SQLiteEngine(root / 'db', settings, SECRET, clock=lambda: NOW)
+            engine = SQLiteEngine(root / 'db', settings, SECRET, open_mode='create-or-open', clock=lambda: NOW)
             with sqlite3.connect(root / 'db') as con:
                 con.execute('INSERT INTO windows VALUES (?,?,?)', ('synthetic', -10.5, 3))
             tighten_policy(engine, policy(override={'max_requests': 3}))
-            updated = SQLiteEngine(root / 'db', policy(override={'max_requests': 3}), SECRET, clock=lambda: NOW)
+            updated = SQLiteEngine(root / 'db', policy(override={'max_requests': 3}), SECRET, open_mode='create-or-open', clock=lambda: NOW)
             freeze_and_backup(updated, root / 'backup', root / 'anchors' / 'anchor')
             with sqlite3.connect(root / 'backup') as con:
                 self.assertEqual(con.execute('SELECT start,count FROM windows').fetchall(), [(-10.5, 3)])
