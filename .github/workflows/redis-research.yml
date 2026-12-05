@@ -27,4 +27,5 @@ jobs:
           ARCHX_REQUIRE_REDIS_TESTS: '1'
         run: |
           redis-server --version
+          "$RUNNER_TEMP/archx-redis-venv/bin/python" tests/test_frequency_worker.py
           "$RUNNER_TEMP/archx-redis-venv/bin/python" tests/test_redis_frequency.py

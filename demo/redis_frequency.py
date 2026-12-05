@@ -84,7 +84,12 @@ class RedisFrequencyIndex:
 
     def record(self, identity):
         """Record one observed request. Result is best-effort, not a decision."""
-        token = self.token(identity)
+        return self.record_token(self.token(identity))
+
+    def record_token(self, token):
+        """Record a host-derived pseudonym, never an untrusted client token."""
+        if type(token) is not str or not re.fullmatch(r'[0-9a-f]{64}', token):
+            raise ValueError('Invalid frequency token')
         result = self.client.eval(_RECORD, 3, self._prefix + 'caller:' + token,
                                   self._index, self._config, self._settings,
                                   self._window_ms, self._threshold, secrets.token_hex(16), token)

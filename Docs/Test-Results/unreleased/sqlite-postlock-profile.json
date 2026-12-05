@@ -1,0 +1,408 @@
+{
+  "schema": 1,
+  "description": "timed synthetic single-host multiprocess experiment; not a deployment or fault-durability certification",
+  "environment": {
+    "system": "Linux",
+    "machine": "x86_64",
+    "python": "3.11.2",
+    "sqlite": "3.40.1"
+  },
+  "requested_seconds": 30.0,
+  "total_wall_seconds": 30.402,
+  "workers": [
+    {
+      "kind": "writer",
+      "counts": {
+        "rate_limited": 5017
+      },
+      "operations": 5017,
+      "elapsed_seconds": 30.002,
+      "cpu_seconds": 3.929,
+      "p50_ms": 1.148,
+      "p95_ms": 7.722,
+      "p99_ms": 37.974,
+      "max_ms": 2036.669,
+      "serialization_wait": {
+        "upper_bounds": [
+          0.001,
+          0.005,
+          0.01,
+          0.05,
+          0.1,
+          0.5,
+          1.0,
+          5.0
+        ],
+        "counts": [
+          4869,
+          71,
+          11,
+          16,
+          14,
+          22,
+          6,
+          8,
+          0
+        ],
+        "unknown": 0
+      }
+    },
+    {
+      "kind": "reader",
+      "counts": {
+        "reads": 107731
+      },
+      "operations": 107731,
+      "elapsed_seconds": 30.018,
+      "cpu_seconds": 21.558,
+      "p50_ms": 0.175,
+      "p95_ms": 0.496,
+      "p99_ms": 3.235,
+      "max_ms": 20.401,
+      "serialization_wait": {
+        "upper_bounds": [
+          0.001,
+          0.005,
+          0.01,
+          0.05,
+          0.1,
+          0.5,
+          1.0,
+          5.0
+        ],
+        "counts": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unknown": 0
+      }
+    },
+    {
+      "kind": "writer",
+      "counts": {
+        "rate_limited": 4154
+      },
+      "operations": 4154,
+      "elapsed_seconds": 30.028,
+      "cpu_seconds": 3.359,
+      "p50_ms": 1.168,
+      "p95_ms": 7.94,
+      "p99_ms": 62.589,
+      "max_ms": 3541.535,
+      "serialization_wait": {
+        "upper_bounds": [
+          0.001,
+          0.005,
+          0.01,
+          0.05,
+          0.1,
+          0.5,
+          1.0,
+          5.0
+        ],
+        "counts": [
+          4024,
+          56,
+          7,
+          15,
+          17,
+          21,
+          7,
+          7,
+          0
+        ],
+        "unknown": 0
+      }
+    },
+    {
+      "kind": "reader",
+      "counts": {
+        "reads": 107637
+      },
+      "operations": 107637,
+      "elapsed_seconds": 30.031,
+      "cpu_seconds": 21.445,
+      "p50_ms": 0.175,
+      "p95_ms": 0.503,
+      "p99_ms": 3.182,
+      "max_ms": 25.03,
+      "serialization_wait": {
+        "upper_bounds": [
+          0.001,
+          0.005,
+          0.01,
+          0.05,
+          0.1,
+          0.5,
+          1.0,
+          5.0
+        ],
+        "counts": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unknown": 0
+      }
+    },
+    {
+      "kind": "replay",
+      "counts": {
+        "consumed": 33,
+        "rejected": 67
+      },
+      "operations": 100,
+      "elapsed_seconds": 30.032,
+      "cpu_seconds": 0.088,
+      "p50_ms": 3.904,
+      "p95_ms": 530.066,
+      "p99_ms": 1132.163,
+      "max_ms": 1432.71,
+      "serialization_wait": {
+        "upper_bounds": [
+          0.001,
+          0.005,
+          0.01,
+          0.05,
+          0.1,
+          0.5,
+          1.0,
+          5.0
+        ],
+        "counts": [
+          39,
+          16,
+          12,
+          8,
+          10,
+          10,
+          3,
+          3,
+          0
+        ],
+        "unknown": 0
+      }
+    },
+    {
+      "kind": "replay",
+      "counts": {
+        "rejected": 33,
+        "consumed": 67
+      },
+      "operations": 100,
+      "elapsed_seconds": 30.033,
+      "cpu_seconds": 0.1,
+      "p50_ms": 4.624,
+      "p95_ms": 331.103,
+      "p99_ms": 631.496,
+      "max_ms": 1131.567,
+      "serialization_wait": {
+        "upper_bounds": [
+          0.001,
+          0.005,
+          0.01,
+          0.05,
+          0.1,
+          0.5,
+          1.0,
+          5.0
+        ],
+        "counts": [
+          33,
+          23,
+          13,
+          10,
+          6,
+          13,
+          2,
+          1,
+          0
+        ],
+        "unknown": 0
+      }
+    },
+    {
+      "kind": "fault",
+      "counts": {
+        "storage_error": 297,
+        "replay_unavailable": 297
+      },
+      "operations": 297,
+      "elapsed_seconds": 30.073,
+      "cpu_seconds": 0.325,
+      "p50_ms": 1.024,
+      "p95_ms": 1.478,
+      "p99_ms": 2.194,
+      "max_ms": 3.358,
+      "serialization_wait": {
+        "upper_bounds": [
+          0.001,
+          0.005,
+          0.01,
+          0.05,
+          0.1,
+          0.5,
+          1.0,
+          5.0
+        ],
+        "counts": [
+          593,
+          2,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unknown": 0
+      }
+    },
+    {
+      "kind": "writer",
+      "counts": {
+        "allow": 100,
+        "rate_limited": 4882
+      },
+      "operations": 4982,
+      "elapsed_seconds": 30.096,
+      "cpu_seconds": 3.754,
+      "p50_ms": 1.123,
+      "p95_ms": 7.795,
+      "p99_ms": 17.883,
+      "max_ms": 4040.671,
+      "serialization_wait": {
+        "upper_bounds": [
+          0.001,
+          0.005,
+          0.01,
+          0.05,
+          0.1,
+          0.5,
+          1.0,
+          5.0
+        ],
+        "counts": [
+          4824,
+          93,
+          11,
+          20,
+          5,
+          16,
+          7,
+          6,
+          0
+        ],
+        "unknown": 0
+      }
+    },
+    {
+      "kind": "writer",
+      "counts": {
+        "rate_limited": 3006
+      },
+      "operations": 3006,
+      "elapsed_seconds": 30.104,
+      "cpu_seconds": 2.494,
+      "p50_ms": 1.192,
+      "p95_ms": 8.347,
+      "p99_ms": 106.59,
+      "max_ms": 3640.962,
+      "serialization_wait": {
+        "upper_bounds": [
+          0.001,
+          0.005,
+          0.01,
+          0.05,
+          0.1,
+          0.5,
+          1.0,
+          5.0
+        ],
+        "counts": [
+          2865,
+          67,
+          16,
+          15,
+          8,
+          18,
+          9,
+          8,
+          0
+        ],
+        "unknown": 0
+      }
+    }
+  ],
+  "aggregate": {
+    "writer": {
+      "rate_limited": 17059,
+      "allow": 100
+    },
+    "fault": {
+      "storage_error": 297,
+      "replay_unavailable": 297
+    },
+    "replay": {
+      "consumed": 100,
+      "rejected": 100
+    },
+    "reader": {
+      "reads": 215368
+    }
+  },
+  "writer_attempts": 17159,
+  "window_counts": [
+    17159,
+    17159
+  ],
+  "pending_before_recovery": 1,
+  "reserved_consumed_after_fault": true,
+  "reserved_replay_after_recovery": false,
+  "journal": "WAL",
+  "wal_size_bytes_before_checkpoint": 72911672,
+  "passive_checkpoint_while_pinned": [
+    0,
+    17697,
+    0
+  ],
+  "passive_checkpoint_after_release": [
+    0,
+    17697,
+    17697
+  ],
+  "query_plans": {
+    "window_cleanup": [
+      "SEARCH windows USING INDEX windows_start (start<?)"
+    ],
+    "history_cleanup": [
+      "SEARCH observations USING COVERING INDEX observations_expires (expires<?)"
+    ],
+    "signal_lookup": [
+      "SEARCH signals USING COVERING INDEX signals_lookup (name=? AND token=?)"
+    ],
+    "replay_expiry": [
+      "SEARCH replay_challenges_v1 USING INDEX replay_challenges_expiry (expires<?)"
+    ]
+  },
+  "limitations": [
+    "one temporary local WAL store with fixed synthetic keys and clock and one deliberately pinned read snapshot; no production load claims",
+    "writer operations each open a new engine connection; replay and read operations also churn connections",
+    "read-only injected write failure is not disk full, power loss, fsync failure or process death",
+    "the SQLite busy timeout is not an end-to-end deadline; readers and writers may outlive the requested interval"
+  ]
+}
