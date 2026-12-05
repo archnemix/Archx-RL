@@ -159,7 +159,7 @@ The deterministic [attack-lab report](reports/attack-lab.json) records both the 
 
 ### Optional host-owned events
 
-The experimental Python service can hand decisions to application-owned code using a [disabled-by-default event callback](Docs/Guides/Host-Events.md). Separately enabling sensitive event data gives that trusted code the validated peer IP and normalized device signals; it is not a full raw request stream and must be protected. The host can route events to its own systems, but event delivery is best-effort and does not replace the quota store. Redis hot/cold storage is not implemented.
+The experimental Python service can hand decisions to application-owned code using a [disabled-by-default event callback](Docs/Guides/Host-Events.md). Separately enabling sensitive event data gives that trusted code the validated peer IP and normalized device signals; it is not a full raw request stream and must be protected. The host can route events to its own systems, but event delivery is best-effort and does not replace the quota store. An optional [Redis frequent-caller index](Docs/Guides/Redis-Frequency.md) uses host-supplied identities and a five-hour default window; it is a disposable, lossy cache, not a quota backend. SQLite still stores quota state for frequent and infrequent callers.
 
 ### Optional process-local gate metrics
 

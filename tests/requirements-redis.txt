@@ -1,0 +1,2 @@
+# Test-only optional Redis client; not required for default operation.
+redis==5.2.1

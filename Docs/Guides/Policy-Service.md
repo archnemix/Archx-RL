@@ -12,7 +12,7 @@ The prototype policy optionally sets `ip_max_requests` and `device_max_requests`
 
 ## Optional host-owned events
 
-A disabled-by-default [host event callback](Host-Events.md) can send fixed decision categories to application-owned code for onward delivery. A separate explicit option supplies validated normalized peer IP and signal values, which are sensitive; it is not a full raw request capture. This is best-effort telemetry, not a host-database quota adapter or a Redis integration.
+A disabled-by-default [host event callback](Host-Events.md) can send fixed decision categories to application-owned code for onward delivery. A separate explicit option supplies validated normalized peer IP and signal values, which are sensitive; it is not a full raw request capture. This is best-effort telemetry, not a host-database quota adapter. A separately wired [Redis frequent-caller index](Redis-Frequency.md) is an optional, lossy cache and does not store authoritative quota state.
 
 ## Optional local metrics
 
