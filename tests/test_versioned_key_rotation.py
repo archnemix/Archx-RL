@@ -38,11 +38,11 @@ class VersionedRotationTests(unittest.TestCase):
 
     def cleanup(self, engine):
         engine.cleanup_expired()
-        SQLiteReplay(engine).cleanup_expired()
+        SQLiteReplay(engine, initialize=True).cleanup_expired()
 
     def test_adopt_live_state_rotate_after_expiry_and_rollback_without_orphaning(self):
         original = SQLiteEngine(self.path, self.settings, OLD, open_mode='create-or-open', clock=lambda:self.now[0])
-        replay = SQLiteReplay(original)
+        replay = SQLiteReplay(original, initialize=True)
         token = replay.issue(PEER)
         self.assertEqual(original.check(self.request, PEER)['decision'], 'allow')
         rows = self.snapshot()
@@ -57,12 +57,12 @@ class VersionedRotationTests(unittest.TestCase):
         with self.assertRaises(ValueError): self.open('old-1', NEW)
         with self.assertRaisesRegex(ValueError, 'empty'): rotate_empty_version(old, 'new-2', NEW)
         self.assertEqual(old.check(self.request, PEER)['decision'], 'rate_limited')
-        self.assertTrue(SQLiteReplay(old).consume(token, PEER))
+        self.assertTrue(SQLiteReplay(old, initialize=True).consume(token, PEER))
         self.now[0] += 301
         self.cleanup(old)
         rotate_empty_version(old, 'new-2', NEW)
         self.assertEqual(old.check(self.request, PEER)['decision'], 'storage_error')
-        with self.assertRaises(ReplayUnavailable): SQLiteReplay(old)
+        with self.assertRaises(ReplayUnavailable): SQLiteReplay(old, initialize=True)
         with self.assertRaises(ValueError): self.open('old-1', OLD)
         new = self.open('new-2', NEW)
         self.assertEqual(new.check(self.request, PEER)['decision'], 'allow')

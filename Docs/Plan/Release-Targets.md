@@ -1,0 +1,9 @@
+# Selected release target (not yet met)
+
+The owner selected a multi-server first release: quotas must remain consistent across servers and failures. The current in-memory engine is process-local, SQLite is a single-host prototype, Redis is a disposable frequency index, and the PostgreSQL fixture is a narrower experiment, not an integrated backend. None establishes the selected target. In particular, a PostgreSQL primary with asynchronous replication can lose committed state after failover; leader fencing, durable failover, clock handling, migration and recovery must be designed and demonstrated rather than assumed.
+
+The owner selected the following initial performance targets for #41: at least 50 requests per second for two hours, normal-load p95 below one second, and recovery within 30 seconds after a controlled dependency outage. These are targets, **not measured results or an SLA**. A representative multi-server deployment and a documented workload, error accounting, latency measurement, dependency outage definition and recovery criterion are needed before interpreting a result. The separate churn, shared-NAT, slow-dependency, saturation and recovery cases in #41 also remain release gates; this target does not waive them. No two-hour multi-server evidence exists yet.
+
+Optional local SQLite, Redis and host event callbacks remain opt-in. A host event callback is not an authoritative distributed quota storage adapter. The desired frequent-caller Redis tier, with a roughly five-hour or longer window, does not yet have agreed promotion thresholds, durable authority, failure or consistency semantics.
+
+The product remains an unreleased, unaudited prototype. The selected target does not authorize publishing, declare any version supported, or close #13 or #41. See [release policy](../Guides/Release.md) and [open gates](Next-Version.md).

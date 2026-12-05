@@ -150,7 +150,7 @@ class EmptySchemaMigrationTests(unittest.TestCase):
         with sqlite3.connect(self.path) as con: con.execute('DELETE FROM signals')
         migrate_empty_schema(self.path, SECRET, SETTINGS, source=2, target=3)
         from replay import SQLiteReplay
-        SQLiteReplay(SQLiteEngine(self.path, SETTINGS, SECRET, open_mode='create-or-open'))
+        SQLiteReplay(SQLiteEngine(self.path, SETTINGS, SECRET, open_mode='create-or-open'), initialize=True)
         with self.assertRaises(ValueError): migrate_empty_schema(self.path, SECRET, SETTINGS, source=3, target=2)
         self.assertEqual(self.metadata()['schema'], '3')
 

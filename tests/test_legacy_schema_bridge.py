@@ -161,7 +161,7 @@ e.reject_malformed('192.0.2.7')
         self.assertEqual(self.old().returncode, 0)
         transition(self.path, SECRET, SETTINGS, to_bridge=True)
         from replay import SQLiteReplay
-        SQLiteReplay(self.bridge()).issue('192.0.2.1')
+        SQLiteReplay(self.bridge(), initialize=True).issue('192.0.2.1')
         with self.assertRaises(ValueError): transition(self.path, SECRET, SETTINGS, to_bridge=False)
         self.assertEqual(self.bridge().check(REQ, '192.0.2.1')['decision'], 'allow')
         self.assertNotEqual(self.old().returncode, 0)

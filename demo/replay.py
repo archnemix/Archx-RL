@@ -140,9 +140,12 @@ class MemoryReplay:
 
 
 class SQLiteReplay(MemoryReplay):
-    def __init__(self, engine, ttl=120, capacity=10000, per_peer=5):
+    def __init__(self, engine, ttl=120, capacity=10000, per_peer=5, *, initialize=False):
+        if type(initialize) is not bool:
+            raise ValueError('Explicit boolean initialization choice required')
         super().__init__(engine.secret, engine.clock, ttl, capacity, per_peer)
         self.engine = engine
+        self._ready = False
         try:
             con = self.engine.connect()
             try:
@@ -152,13 +155,16 @@ class SQLiteReplay(MemoryReplay):
                     'SELECT type, name, sql FROM sqlite_master WHERE name IN (?,?,?)', tuple(REPLAY_SCHEMA))}
                 if marker is not None and marker != ('1',):
                     raise ReplayUnavailable('Challenge schema mismatch')
+                if marker is None and not initialize:
+                    raise ReplayUnavailable('Challenge schema missing; explicit initialization or migration required')
                 if marker is None and not objects:
-                    # First use of replay protection on an existing core store.
+                    # Explicit opt-in only: absence alone cannot distinguish a
+                    # new replay store from a store whose state was deleted.
                     for sql in REPLAY_SCHEMA.values():
                         con.execute(sql)
                 else:
-                    # Also permit validated pre-marker stores, without dropping
-                    # their outstanding challenges, then record the marker.
+                    # Explicit initialization can also adopt a complete
+                    # pre-marker schema without dropping its challenges.
                     for name, sql in REPLAY_SCHEMA.items():
                         expected = sql.replace(' IF NOT EXISTS', '')
                         kind = 'table' if expected.startswith('CREATE TABLE ') else 'index'
@@ -167,6 +173,7 @@ class SQLiteReplay(MemoryReplay):
                 if marker is None:
                     con.execute('INSERT INTO meta(name, value) VALUES(?,?)', (REPLAY_MARKER, '1'))
                 con.commit()
+                self._ready = True
             except Exception:
                 con.rollback()
                 raise
@@ -184,6 +191,9 @@ class SQLiteReplay(MemoryReplay):
                 not isinstance(self.engine.secret, bytes) or
                 not hmac.compare_digest(self.secret, self.engine.secret)):
             raise sqlite3.DatabaseError('Persistent replay secret changed')
+        if self._ready and con.execute('SELECT value FROM meta WHERE name=?',
+                                       (REPLAY_MARKER,)).fetchone() != ('1',):
+            raise sqlite3.DatabaseError('Persistent replay schema marker missing or changed')
 
     def cleanup_expired(self):
         """Delete one indexed, bounded batch, propagating storage failure."""

@@ -2,6 +2,7 @@
 import contextlib
 from concurrent.futures import ThreadPoolExecutor
 import io
+import importlib.util
 import multiprocessing
 import os
 import sqlite3
@@ -113,11 +114,11 @@ class StartupModesTests(unittest.TestCase):
 
     def test_replay_rejects_replaced_database(self):
         engine = SQLiteEngine(self.path, self.settings, SECRET, open_mode='create-new', clock=lambda: 1000)
-        replay = SQLiteReplay(engine)
+        replay = SQLiteReplay(engine, initialize=True)
         token = replay.issue('192.0.2.1')
         replacement = self.path.with_name('replacement.sqlite')
         fresh = SQLiteEngine(replacement, self.settings, SECRET, open_mode='create-new', clock=lambda: 1000)
-        SQLiteReplay(fresh)
+        SQLiteReplay(fresh, initialize=True)
         os.replace(replacement, self.path)
         with self.assertRaises(ReplayUnavailable): replay.consume(token, '192.0.2.1')
         with self.assertRaises(ReplayUnavailable): replay.issue('192.0.2.1')
@@ -219,6 +220,23 @@ class StartupModesTests(unittest.TestCase):
         VersionedSQLiteEngine(self.path, self.settings, SECRET, key_version='v1', open_mode='open-existing')
         with self.assertRaises(ValueError):
             VersionedSQLiteEngine(self.path, self.settings, SECRET, key_version='v2', open_mode='open-existing')
+
+    @unittest.skipUnless(importlib.util.find_spec('nacl'), 'PyNaCl not installed')
+    def test_server_replay_initialization_restart_and_missing_state(self):
+        self.start_server('--db', str(self.path), '--initialize-db')
+        with patch.object(server, 'read_key', return_value=b'k' * 32):
+            args = ('--db', str(self.path), '--sealed-private-key', 'synthetic-key')
+            with self.assertRaises(SystemExit): self.start_server(*args)
+            self.start_server(*args, '--initialize-replay')
+            nonce = FakeServer.last.replay.issue('192.0.2.1')
+            self.start_server(*args)
+            self.assertTrue(FakeServer.last.replay.consume(nonce, '192.0.2.1'))
+            with sqlite3.connect(self.path) as db:
+                db.execute('DROP TABLE replay_challenges_v1')
+                db.execute("DELETE FROM meta WHERE name='replay_schema_v1'")
+            with self.assertRaises(SystemExit): self.start_server(*args)
+        with sqlite3.connect(self.path) as db:
+            self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='replay_challenges_v1'").fetchone())
 
     def test_server_explicit_initialize_and_restart(self):
         self.start_server('--db', str(self.path), '--initialize-db')

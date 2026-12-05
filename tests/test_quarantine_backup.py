@@ -30,7 +30,7 @@ class QuarantineTests(unittest.TestCase):
         self.settings = policy(override={'max_requests': 1, 'history_seconds': 60, 'window_seconds': 60})
         self.now = [1700000000.0]
         self.engine = self.open(self.db)
-        self.replay = SQLiteReplay(self.engine)
+        self.replay = SQLiteReplay(self.engine, initialize=True)
         self.request = {'signals': {'machine_id': synthetic_signal('machine_id', 'quarantine')}}
 
     def open(self, path, secret=SECRET, settings=None):
@@ -53,7 +53,7 @@ class QuarantineTests(unittest.TestCase):
             self.now[0] += seconds
         with patch('quarantine_backup._wait_full_quarantine', side_effect=wait): self.restore()
         restored = self.open(self.target)
-        self.assertFalse(SQLiteReplay(restored).consume(nonce, PEER))
+        self.assertFalse(SQLiteReplay(restored, initialize=True).consume(nonce, PEER))
         self.assertEqual(restored.check(self.request, PEER)['decision'], 'allow')
         with sqlite3.connect(self.target) as con:
             self.assertEqual(con.execute('SELECT COUNT(*) FROM replay_challenges_v1').fetchone(), (0,))
