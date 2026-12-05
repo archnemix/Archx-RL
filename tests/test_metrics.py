@@ -186,6 +186,21 @@ class MetricsTests(unittest.TestCase):
             self.assertNotIn('private', json.dumps(metrics.snapshot()))
             self.assertEqual(metrics.snapshot()['schema'], 3)
 
+    def test_missing_database_other_category_and_disabled_metrics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'state.sqlite'
+            settings = policy()
+            secret = b'synthetic-secret-at-least-32-bytes!!'
+            metrics = ServiceMetrics()
+            engine = SQLiteEngine(path, settings, secret, open_mode='create-new', metrics=metrics)
+            uninstrumented = SQLiteEngine(path, settings, secret)
+            path.unlink()
+            self.assertEqual(engine.check(payload(), '192.0.2.1')['decision'], 'storage_error')
+            self.assertEqual(metrics.snapshot()['events']['sqlite_other'], 1)
+            self.assertEqual(uninstrumented.check(payload(), '192.0.2.1')['decision'], 'storage_error')
+            self.assertFalse(path.exists())
+            self.assertNotIn(str(path), json.dumps(metrics.snapshot()))
+
     def test_unrecognized_events_are_not_retained(self):
         metrics=ServiceMetrics()
         metrics.observe('invalid',0,'private-marker')
