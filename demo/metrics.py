@@ -7,7 +7,9 @@ import math
 import threading
 
 DECISIONS = ('allow', 'invalid', 'challenge', 'rate_limited', 'capacity_exceeded', 'storage_error', 'unexpected')
-EVENTS = ('replay_rejected', 'replay_unavailable', 'turnstile_invalid', 'turnstile_unavailable', 'reputation_blocked', 'reputation_unavailable')
+EVENTS = ('replay_rejected', 'replay_unavailable', 'turnstile_invalid', 'turnstile_unavailable', 'reputation_blocked', 'reputation_unavailable',
+          'sqlite_busy', 'sqlite_locked', 'sqlite_readonly', 'sqlite_io', 'sqlite_full',
+          'sqlite_corrupt', 'sqlite_cantopen', 'sqlite_other', 'state_clock_unavailable')
 # Each duration belongs to exactly one non-cumulative upper-bound bucket.
 BOUNDS = (0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0, 5.0)
 
@@ -57,7 +59,7 @@ class ServiceMetrics:
     def snapshot(self):
         """Return a detached fixed-schema aggregate; all counts reset on restart."""
         with self._lock:
-            return {'schema':2, 'scope':'process_local_prototype',
+            return {'schema':3, 'scope':'process_local_prototype',
                     'decisions':dict(self._decisions), 'events':dict(self._events),
                     'duration_seconds':{'upper_bounds':list(BOUNDS), 'counts':list(self._buckets),
                                         'unknown':self._unknown_duration},

@@ -1,0 +1,509 @@
+{
+  "schema": 2,
+  "description": "timed synthetic single-host multiprocess experiment; not a deployment or fault-durability certification",
+  "environment": {
+    "system": "Linux",
+    "machine": "x86_64",
+    "python": "3.11.2",
+    "sqlite": "3.40.1"
+  },
+  "requested_seconds": 30.0,
+  "total_wall_seconds": 30.537,
+  "workers": [
+    {
+      "kind": "replay",
+      "counts": {
+        "consumed": 55,
+        "rejected": 45
+      },
+      "operations": 100,
+      "elapsed_seconds": 29.702,
+      "cpu_seconds": 0.093,
+      "p50_ms": 4.441,
+      "p95_ms": 431.078,
+      "p99_ms": 1232.488,
+      "max_ms": 1436.65,
+      "serialization_wait": {
+        "upper_bounds": [
+          0.001,
+          0.005,
+          0.01,
+          0.05,
+          0.1,
+          0.5,
+          1.0,
+          5.0
+        ],
+        "counts": [
+          30,
+          33,
+          7,
+          8,
+          9,
+          10,
+          1,
+          3,
+          0
+        ],
+        "unknown": 0
+      },
+      "sqlite_failure_categories": {
+        "sqlite_busy": 0,
+        "sqlite_locked": 0,
+        "sqlite_readonly": 0,
+        "sqlite_io": 0,
+        "sqlite_full": 0,
+        "sqlite_corrupt": 0,
+        "sqlite_cantopen": 0,
+        "sqlite_other": 0,
+        "state_clock_unavailable": 0
+      }
+    },
+    {
+      "kind": "replay",
+      "counts": {
+        "rejected": 55,
+        "consumed": 45
+      },
+      "operations": 100,
+      "elapsed_seconds": 29.756,
+      "cpu_seconds": 0.09,
+      "p50_ms": 4.926,
+      "p95_ms": 430.698,
+      "p99_ms": 1931.504,
+      "max_ms": 2333.664,
+      "serialization_wait": {
+        "upper_bounds": [
+          0.001,
+          0.005,
+          0.01,
+          0.05,
+          0.1,
+          0.5,
+          1.0,
+          5.0
+        ],
+        "counts": [
+          36,
+          17,
+          11,
+          8,
+          9,
+          15,
+          2,
+          3,
+          0
+        ],
+        "unknown": 0
+      },
+      "sqlite_failure_categories": {
+        "sqlite_busy": 0,
+        "sqlite_locked": 0,
+        "sqlite_readonly": 0,
+        "sqlite_io": 0,
+        "sqlite_full": 0,
+        "sqlite_corrupt": 0,
+        "sqlite_cantopen": 0,
+        "sqlite_other": 0,
+        "state_clock_unavailable": 0
+      }
+    },
+    {
+      "kind": "writer",
+      "counts": {
+        "allow": 65,
+        "rate_limited": 4345
+      },
+      "operations": 4410,
+      "elapsed_seconds": 30.001,
+      "cpu_seconds": 3.862,
+      "p50_ms": 1.307,
+      "p95_ms": 8.72,
+      "p99_ms": 80.796,
+      "max_ms": 2438.976,
+      "serialization_wait": {
+        "upper_bounds": [
+          0.001,
+          0.005,
+          0.01,
+          0.05,
+          0.1,
+          0.5,
+          1.0,
+          5.0
+        ],
+        "counts": [
+          4157,
+          137,
+          21,
+          33,
+          21,
+          28,
+          8,
+          5,
+          0
+        ],
+        "unknown": 0
+      },
+      "sqlite_failure_categories": {
+        "sqlite_busy": 0,
+        "sqlite_locked": 0,
+        "sqlite_readonly": 0,
+        "sqlite_io": 0,
+        "sqlite_full": 0,
+        "sqlite_corrupt": 0,
+        "sqlite_cantopen": 0,
+        "sqlite_other": 0,
+        "state_clock_unavailable": 0
+      }
+    },
+    {
+      "kind": "reader",
+      "counts": {
+        "reads": 93492
+      },
+      "operations": 93492,
+      "elapsed_seconds": 30.018,
+      "cpu_seconds": 19.725,
+      "p50_ms": 0.181,
+      "p95_ms": 1.068,
+      "p99_ms": 3.037,
+      "max_ms": 16.27,
+      "serialization_wait": {
+        "upper_bounds": [
+          0.001,
+          0.005,
+          0.01,
+          0.05,
+          0.1,
+          0.5,
+          1.0,
+          5.0
+        ],
+        "counts": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unknown": 0
+      },
+      "sqlite_failure_categories": {
+        "sqlite_busy": 0,
+        "sqlite_locked": 0,
+        "sqlite_readonly": 0,
+        "sqlite_io": 0,
+        "sqlite_full": 0,
+        "sqlite_corrupt": 0,
+        "sqlite_cantopen": 0,
+        "sqlite_other": 0,
+        "state_clock_unavailable": 0
+      }
+    },
+    {
+      "kind": "writer",
+      "counts": {
+        "allow": 6,
+        "rate_limited": 3047
+      },
+      "operations": 3053,
+      "elapsed_seconds": 30.01,
+      "cpu_seconds": 2.662,
+      "p50_ms": 1.329,
+      "p95_ms": 9.051,
+      "p99_ms": 186.054,
+      "max_ms": 2034.918,
+      "serialization_wait": {
+        "upper_bounds": [
+          0.001,
+          0.005,
+          0.01,
+          0.05,
+          0.1,
+          0.5,
+          1.0,
+          5.0
+        ],
+        "counts": [
+          2843,
+          119,
+          14,
+          18,
+          9,
+          34,
+          11,
+          5,
+          0
+        ],
+        "unknown": 0
+      },
+      "sqlite_failure_categories": {
+        "sqlite_busy": 0,
+        "sqlite_locked": 0,
+        "sqlite_readonly": 0,
+        "sqlite_io": 0,
+        "sqlite_full": 0,
+        "sqlite_corrupt": 0,
+        "sqlite_cantopen": 0,
+        "sqlite_other": 0,
+        "state_clock_unavailable": 0
+      }
+    },
+    {
+      "kind": "reader",
+      "counts": {
+        "reads": 91554
+      },
+      "operations": 91554,
+      "elapsed_seconds": 30.031,
+      "cpu_seconds": 19.213,
+      "p50_ms": 0.179,
+      "p95_ms": 1.116,
+      "p99_ms": 3.293,
+      "max_ms": 16.943,
+      "serialization_wait": {
+        "upper_bounds": [
+          0.001,
+          0.005,
+          0.01,
+          0.05,
+          0.1,
+          0.5,
+          1.0,
+          5.0
+        ],
+        "counts": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unknown": 0
+      },
+      "sqlite_failure_categories": {
+        "sqlite_busy": 0,
+        "sqlite_locked": 0,
+        "sqlite_readonly": 0,
+        "sqlite_io": 0,
+        "sqlite_full": 0,
+        "sqlite_corrupt": 0,
+        "sqlite_cantopen": 0,
+        "sqlite_other": 0,
+        "state_clock_unavailable": 0
+      }
+    },
+    {
+      "kind": "writer",
+      "counts": {
+        "allow": 29,
+        "rate_limited": 4292
+      },
+      "operations": 4321,
+      "elapsed_seconds": 30.054,
+      "cpu_seconds": 3.673,
+      "p50_ms": 1.323,
+      "p95_ms": 8.226,
+      "p99_ms": 83.871,
+      "max_ms": 2538.928,
+      "serialization_wait": {
+        "upper_bounds": [
+          0.001,
+          0.005,
+          0.01,
+          0.05,
+          0.1,
+          0.5,
+          1.0,
+          5.0
+        ],
+        "counts": [
+          4046,
+          157,
+          22,
+          28,
+          26,
+          29,
+          10,
+          3,
+          0
+        ],
+        "unknown": 0
+      },
+      "sqlite_failure_categories": {
+        "sqlite_busy": 0,
+        "sqlite_locked": 0,
+        "sqlite_readonly": 0,
+        "sqlite_io": 0,
+        "sqlite_full": 0,
+        "sqlite_corrupt": 0,
+        "sqlite_cantopen": 0,
+        "sqlite_other": 0,
+        "state_clock_unavailable": 0
+      }
+    },
+    {
+      "kind": "fault",
+      "counts": {
+        "storage_error": 297,
+        "replay_unavailable": 297
+      },
+      "operations": 297,
+      "elapsed_seconds": 30.064,
+      "cpu_seconds": 0.305,
+      "p50_ms": 0.966,
+      "p95_ms": 1.491,
+      "p99_ms": 2.206,
+      "max_ms": 3.873,
+      "serialization_wait": {
+        "upper_bounds": [
+          0.001,
+          0.005,
+          0.01,
+          0.05,
+          0.1,
+          0.5,
+          1.0,
+          5.0
+        ],
+        "counts": [
+          591,
+          4,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unknown": 0
+      },
+      "sqlite_failure_categories": {
+        "sqlite_busy": 0,
+        "sqlite_locked": 0,
+        "sqlite_readonly": 297,
+        "sqlite_io": 0,
+        "sqlite_full": 0,
+        "sqlite_corrupt": 0,
+        "sqlite_cantopen": 0,
+        "sqlite_other": 0,
+        "state_clock_unavailable": 0
+      }
+    },
+    {
+      "kind": "writer",
+      "counts": {
+        "rate_limited": 3575
+      },
+      "operations": 3575,
+      "elapsed_seconds": 30.116,
+      "cpu_seconds": 3.137,
+      "p50_ms": 1.321,
+      "p95_ms": 8.855,
+      "p99_ms": 107.164,
+      "max_ms": 1835.954,
+      "serialization_wait": {
+        "upper_bounds": [
+          0.001,
+          0.005,
+          0.01,
+          0.05,
+          0.1,
+          0.5,
+          1.0,
+          5.0
+        ],
+        "counts": [
+          3339,
+          126,
+          21,
+          34,
+          14,
+          26,
+          8,
+          7,
+          0
+        ],
+        "unknown": 0
+      },
+      "sqlite_failure_categories": {
+        "sqlite_busy": 0,
+        "sqlite_locked": 0,
+        "sqlite_readonly": 0,
+        "sqlite_io": 0,
+        "sqlite_full": 0,
+        "sqlite_corrupt": 0,
+        "sqlite_cantopen": 0,
+        "sqlite_other": 0,
+        "state_clock_unavailable": 0
+      }
+    }
+  ],
+  "aggregate": {
+    "fault": {
+      "storage_error": 297,
+      "replay_unavailable": 297
+    },
+    "reader": {
+      "reads": 185046
+    },
+    "writer": {
+      "allow": 100,
+      "rate_limited": 15259
+    },
+    "replay": {
+      "consumed": 100,
+      "rejected": 100
+    }
+  },
+  "writer_attempts": 15359,
+  "window_counts": [
+    15359,
+    15359
+  ],
+  "pending_before_recovery": 1,
+  "reserved_consumed_after_fault": true,
+  "reserved_replay_after_recovery": false,
+  "journal": "WAL",
+  "wal_size_bytes_before_checkpoint": 65491552,
+  "passive_checkpoint_while_pinned": [
+    0,
+    15896,
+    0
+  ],
+  "passive_checkpoint_after_release": [
+    0,
+    15896,
+    15896
+  ],
+  "query_plans": {
+    "window_cleanup": [
+      "SEARCH windows USING INDEX windows_start (start<?)"
+    ],
+    "history_cleanup": [
+      "SEARCH observations USING COVERING INDEX observations_expires (expires<?)"
+    ],
+    "signal_lookup": [
+      "SEARCH signals USING COVERING INDEX signals_lookup (name=? AND token=?)"
+    ],
+    "replay_expiry": [
+      "SEARCH replay_challenges_v1 USING INDEX replay_challenges_expiry (expires<?)"
+    ]
+  },
+  "limitations": [
+    "one temporary local WAL store with fixed synthetic keys and clock and one deliberately pinned read snapshot; no production load claims",
+    "writer operations each open a new engine connection; replay and read operations also churn connections",
+    "read-only injected write failure is not disk full, power loss, fsync failure or process death",
+    "the SQLite busy timeout is not an end-to-end deadline; readers and writers may outlive the requested interval"
+  ]
+}

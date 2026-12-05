@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "scope": "synthetic local SQLite lock, not an explanation of past errors",
+  "blocked_decision": "storage_error",
+  "blocked_elapsed_seconds": 5.012,
+  "failure_categories": {
+    "sqlite_busy": 1
+  },
+  "recovered_decision": "allow",
+  "quota_counts_after_recovery": [
+    1,
+    1
+  ]
+}

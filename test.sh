@@ -92,6 +92,7 @@ python3 tests/test_versioned_backup.py
 python3 tests/test_sqlite_restore_risk.py
 python3 tests/test_sqlite_multiprocess_probe.py
 python3 tests/test_sqlite_soak_profile.py
+python3 tests/test_sqlite_busy_diagnostic.py
 python3 tests/test_state_clock.py
 python3 tests/test_engine_clock_faults.py
 python3 tests/test_security.py

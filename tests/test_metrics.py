@@ -134,6 +134,58 @@ class MetricsTests(unittest.TestCase):
                 with patch.object(metrics,'observe_wait',side_effect=RuntimeError('metrics failed')):
                     self.assertIsNone(engine.reject_malformed('192.0.2.2'))
 
+    def test_sqlite_failure_categories_from_real_busy_and_readonly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            metrics = ServiceMetrics()
+            path = Path(tmp) / 'state.sqlite'
+            engine = SQLiteEngine(path, policy(), b'synthetic-secret-at-least-32-bytes!!',
+                                  open_mode='create-new', metrics=metrics)
+            real_connect = engine.connect
+            def short_timeout():
+                con = real_connect()
+                con.execute('PRAGMA busy_timeout=30')
+                return con
+            holder = sqlite3.connect(path, isolation_level=None)
+            holder.execute('BEGIN IMMEDIATE')
+            try:
+                with patch.object(engine, 'connect', side_effect=short_timeout):
+                    self.assertEqual(engine.check(payload(), '192.0.2.14')['decision'], 'storage_error')
+            finally:
+                holder.rollback()
+                holder.close()
+            self.assertEqual(metrics.snapshot()['events']['sqlite_busy'], 1)
+            with patch.object(engine, 'connect', side_effect=lambda: sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, isolation_level=None)):
+                self.assertEqual(engine.check(payload(), '192.0.2.14')['decision'], 'storage_error')
+            self.assertEqual(metrics.snapshot()['events']['sqlite_readonly'], 1)
+            self.assertEqual(engine.check(payload(), '192.0.2.14')['decision'], 'allow')
+            for sensitive in ('192.0.2.14', str(path), payload()['signals']['machine_id']):
+                self.assertNotIn(sensitive, json.dumps(metrics.snapshot()))
+
+    def test_sqlite_unknown_extended_clock_and_metrics_failure_are_safe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            metrics = ServiceMetrics()
+            engine = SQLiteEngine(Path(tmp) / 'state.sqlite', policy(), b'synthetic-secret-at-least-32-bytes!!',
+                                  open_mode='create-new', metrics=metrics)
+            error = sqlite3.OperationalError('private-secret-marker')
+            error.sqlite_errorcode = sqlite3.SQLITE_BUSY | (2 << 8)
+            with patch.object(engine, 'connect', side_effect=error):
+                self.assertEqual(engine.check(payload(), '192.0.2.1')['decision'], 'storage_error')
+            self.assertEqual(metrics.snapshot()['events']['sqlite_busy'], 1)
+            with patch.object(engine, 'connect', side_effect=sqlite3.OperationalError('private-secret-marker')):
+                result = engine.reject_malformed('192.0.2.1')
+                self.assertEqual(result['decision'], 'storage_error')
+                self.assertNotIn('private-secret-marker', repr(result))
+            self.assertEqual(metrics.snapshot()['events']['sqlite_other'], 1)
+            engine.clock = lambda: float('nan')
+            self.assertEqual(engine.check(payload(), '192.0.2.1')['decision'], 'storage_error')
+            self.assertEqual(metrics.snapshot()['events']['state_clock_unavailable'], 1)
+            engine.clock = time.time
+            with patch.object(metrics, 'observe_event', side_effect=RuntimeError('private failure')):
+                with patch.object(engine, 'connect', side_effect=error):
+                    self.assertEqual(engine.check(payload(), '192.0.2.1')['decision'], 'storage_error')
+            self.assertNotIn('private', json.dumps(metrics.snapshot()))
+            self.assertEqual(metrics.snapshot()['schema'], 3)
+
     def test_unrecognized_events_are_not_retained(self):
         metrics=ServiceMetrics()
         metrics.observe('invalid',0,'private-marker')

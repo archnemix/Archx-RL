@@ -63,9 +63,13 @@ def worker(path, kind, seconds, nonces, reserved, barrier, queue):
                 if kind=='fault': time.sleep(.1)
         lat.sort()
         def percentile(p): return round(lat[min(len(lat)-1,int((len(lat)-1)*p))]*1000,3) if lat else None
+        snapshot=metrics.snapshot()
+        categories=('sqlite_busy','sqlite_locked','sqlite_readonly','sqlite_io','sqlite_full',
+                    'sqlite_corrupt','sqlite_cantopen','sqlite_other','state_clock_unavailable')
         queue.put({'kind':kind,'counts':dict(counts),'operations':len(lat),'elapsed_seconds':round(time.monotonic()-start,3),
                    'cpu_seconds':round(time.process_time()-cpu,3),'p50_ms':percentile(.5),'p95_ms':percentile(.95),
-                   'p99_ms':percentile(.99),'max_ms':percentile(1),'serialization_wait':metrics.snapshot()['serialization_wait_seconds']})
+                   'p99_ms':percentile(.99),'max_ms':percentile(1),'serialization_wait':snapshot['serialization_wait_seconds'],
+                   'sqlite_failure_categories':{name:snapshot['events'][name] for name in categories}})
     except BaseException as exc:
         queue.put({'kind':kind,'error':type(exc).__name__})
 
@@ -117,7 +121,7 @@ def run(seconds=8, nonce_count=40):
         # The read-only injected failure must not have consumed its reserved token.
         recovered=replay.consume(reserved,PEER)
         replayed=replay.consume(reserved,PEER)
-        return {'schema':1,'description':'timed synthetic single-host multiprocess experiment; not a deployment or fault-durability certification',
+        return {'schema':2,'description':'timed synthetic single-host multiprocess experiment; not a deployment or fault-durability certification',
                 'environment':{'system':platform.system(),'machine':platform.machine(),'python':platform.python_version(),'sqlite':sqlite3.sqlite_version},
                 'requested_seconds':seconds,'total_wall_seconds':round(time.monotonic()-started,3),
                 'workers':results,'aggregate':aggregates,'writer_attempts':writer_count,'window_counts':window_counts,
