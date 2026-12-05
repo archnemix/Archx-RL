@@ -63,6 +63,7 @@ python3 tests/test_stability_evaluation.py
 python3 tests/test_observation_index.py
 python3 tests/test_metrics.py
 python3 tests/test_service_events.py
+python3 tests/test_event_outbox.py
 python3 tests/test_frequency_worker.py
 python3 tests/test_redis_frequency.py
 python3 tests/test_gate_benchmark.py
