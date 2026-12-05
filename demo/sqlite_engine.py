@@ -256,7 +256,25 @@ class SQLiteEngine(Engine):
         if retry: return {'decision':'rate_limited','message':self.message('rate_limited'),'retry_after_seconds':retry,'relation':'inconclusive'}
         return self._ip_challenge() if ip_challenge else None
 
-    def _storage_error(self):
+    def _storage_error(self, exc=None):
+        # Fixed categories only: never retain error text, paths or dynamic codes.
+        # Classification is best-effort and does not affect enforcement.
+        if self.metrics is not None and exc is not None:
+            try:
+                if isinstance(exc, StateClockUnavailable):
+                    category = 'state_clock_unavailable'
+                else:
+                    code = getattr(exc, 'sqlite_errorcode', None)
+                    primary = code & 0xff if type(code) is int and code >= 0 else None
+                    category = {
+                        sqlite3.SQLITE_BUSY: 'sqlite_busy', sqlite3.SQLITE_LOCKED: 'sqlite_locked',
+                        sqlite3.SQLITE_READONLY: 'sqlite_readonly', sqlite3.SQLITE_IOERR: 'sqlite_io',
+                        sqlite3.SQLITE_FULL: 'sqlite_full', sqlite3.SQLITE_CORRUPT: 'sqlite_corrupt',
+                        sqlite3.SQLITE_NOTADB: 'sqlite_corrupt', sqlite3.SQLITE_CANTOPEN: 'sqlite_cantopen',
+                    }.get(primary, 'sqlite_other')
+                self.metrics.observe_event(category)
+            except Exception:
+                pass
         return {'decision':'storage_error','message':self.message('storage_error'),'retry_after_seconds':1,'relation':'inconclusive'}
 
     def reset_ip_window(self, peer):
@@ -292,12 +310,12 @@ class SQLiteEngine(Engine):
                 raise
             finally:
                 con.close()
-        except (sqlite3.Error, StateClockUnavailable):
-            return self._storage_error()
+        except (sqlite3.Error, StateClockUnavailable) as exc:
+            return self._storage_error(exc)
 
     def check(self, raw, peer, *, _ip_precharged=False):
         try: _, tokens, missing, zone, clock_status = self.prepare(raw, peer)
-        except StateClockUnavailable: return self._storage_error()
+        except StateClockUnavailable as exc: return self._storage_error(exc)
         try:
             con = self.connect()
             try:
@@ -357,5 +375,5 @@ class SQLiteEngine(Engine):
                 raise
             finally:
                 con.close()
-        except (sqlite3.Error, StateClockUnavailable):
-            return self._storage_error()
+        except (sqlite3.Error, StateClockUnavailable) as exc:
+            return self._storage_error(exc)

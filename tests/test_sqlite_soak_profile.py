@@ -19,6 +19,12 @@ class SQLiteSoakTests(unittest.TestCase):
         self.assertGreater(fault['storage_error'],0)
         self.assertEqual(fault['storage_error'],fault['replay_unavailable'])
         self.assertEqual(set(fault),{'storage_error','replay_unavailable'})
+        fault_worker=next(item for item in r['workers'] if item['kind']=='fault')
+        self.assertEqual(fault_worker['sqlite_failure_categories']['sqlite_readonly'], fault['storage_error'])
+        self.assertEqual(sum(fault_worker['sqlite_failure_categories'].values()), fault['storage_error'])
+        for item in r['workers']:
+            if item['kind']=='writer':
+                self.assertEqual(sum(item['sqlite_failure_categories'].values()), item['counts'].get('storage_error',0))
         self.assertEqual(r['pending_before_recovery'],1)
         self.assertTrue(r['reserved_consumed_after_fault'])
         self.assertFalse(r['reserved_replay_after_recovery'])
