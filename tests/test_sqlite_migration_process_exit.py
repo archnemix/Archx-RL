@@ -26,7 +26,7 @@ BODY = {'signals': {'machine_id': synthetic_signal('machine_id', 'migration-exit
 
 def migrate_and_exit(path, after_commit):
     from policy_migration import tighten_policy
-    engine = SQLiteEngine(path, OLD, SECRET, clock=lambda: 1000)
+    engine = SQLiteEngine(path, OLD, SECRET, open_mode='create-or-open', clock=lambda: 1000)
     original_connect = engine.connect
     class ExitOnCommit:
         def __init__(self, con): self.con = con
@@ -52,7 +52,7 @@ class MigrationProcessExitTests(unittest.TestCase):
         for committed in (False, True):
             with self.subTest(committed=committed), tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / 'state.sqlite'
-                initial = SQLiteEngine(path, OLD, SECRET, clock=lambda: 1000)
+                initial = SQLiteEngine(path, OLD, SECRET, open_mode='create-or-open', clock=lambda: 1000)
                 self.assertEqual(initial.check(BODY, PEER)['decision'], 'allow')
                 token = SQLiteReplay(initial).issue(PEER)
                 before = state_rows(path)
@@ -70,8 +70,8 @@ class MigrationProcessExitTests(unittest.TestCase):
                 self.assertTrue(before == state_rows(path), 'quota, matching and replay rows changed')
                 allowed, rejected = (NEW, OLD) if committed else (OLD, NEW)
                 with self.assertRaises(ValueError):
-                    SQLiteEngine(path, rejected, SECRET, clock=lambda: 1000)
-                restarted = SQLiteEngine(path, allowed, SECRET, clock=lambda: 1000)
+                    SQLiteEngine(path, rejected, SECRET, open_mode='create-or-open', clock=lambda: 1000)
+                restarted = SQLiteEngine(path, allowed, SECRET, open_mode='create-or-open', clock=lambda: 1000)
                 replay = SQLiteReplay(restarted)
                 self.assertTrue(replay.consume(token, PEER))
                 self.assertFalse(replay.consume(token, PEER))

@@ -53,7 +53,7 @@ def sample(index, scenario, *, preload=False):
 def create_engine(mode, path, settings, capacity, clock=None):
     if mode == 'memory':
         return Engine(settings, secret=SECRET, max_entries=capacity, clock=clock)
-    return SQLiteEngine(path, settings, SECRET, max_entries=capacity, clock=clock)
+    return SQLiteEngine(path, settings, SECRET, open_mode='create-or-open', max_entries=capacity, clock=clock)
 
 
 def measure(gate, count, scenario, workers, max_outstanding):

@@ -56,7 +56,7 @@ if sys.argv[2] == 'yes':
         transition(self.path, SECRET, SETTINGS, to_bridge=True)
         self.assertEqual(self.rows(), original_rows)
         self.assertNotEqual(self.old().returncode, 0)
-        with self.assertRaises(ValueError): SQLiteEngine(self.path, SETTINGS, SECRET)
+        with self.assertRaises(ValueError): SQLiteEngine(self.path, SETTINGS, SECRET, open_mode='create-or-open')
         bridge = self.bridge()
         result = bridge.check(REQ, '192.0.2.1')
         self.assertEqual(result['decision'], 'allow')

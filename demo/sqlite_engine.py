@@ -73,7 +73,12 @@ def metadata_matches(con, expected):
 
 
 class SQLiteEngine(Engine):
-    def __init__(self, db_path, settings, secret, **kwargs):
+    def __init__(self, db_path, settings, secret, *, open_mode='open-existing', **kwargs):
+        # Initialization is explicit: a missing file must not silently create
+        # a fresh quota store on restart. create-or-open is a compatibility
+        # option and can reset state if a missing file was not intentional.
+        if open_mode not in ('open-existing', 'create-new', 'create-or-open'):
+            raise ValueError('Invalid SQLite open mode')
         if not isinstance(secret, bytes) or len(secret) < 32:
             raise ValueError('Persistent mode requires an explicit secret of at least 32 bytes')
         if not db_path or str(db_path) == ':memory:':
@@ -82,12 +87,25 @@ class SQLiteEngine(Engine):
         self._persistent_checks = self._current_persistent_checks()
         self.db_path = str(Path(db_path).absolute())
         flags = os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW
-        try:
-            fd = os.open(self.db_path, flags | os.O_CREAT | os.O_EXCL, 0o600)
-            created = True
-        except FileExistsError:
+        if open_mode == 'create-new':
+            # O_EXCL below is authoritative; this early check provides the
+            # existing-database error even if a live DB also has WAL files.
+            if os.path.lexists(self.db_path):
+                raise FileExistsError('Database already exists')
+            if any(os.path.lexists(self.db_path + suffix) for suffix in ('-journal', '-wal', '-shm')):
+                raise ValueError('Cannot initialize beside existing SQLite sidecars')
+        if open_mode == 'open-existing':
             fd = os.open(self.db_path, flags)
             created = False
+        else:
+            try:
+                fd = os.open(self.db_path, flags | os.O_CREAT | os.O_EXCL, 0o600)
+                created = True
+            except FileExistsError:
+                if open_mode == 'create-new':
+                    raise
+                fd = os.open(self.db_path, flags)
+                created = False
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o077:

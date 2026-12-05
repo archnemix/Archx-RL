@@ -19,7 +19,7 @@ def run(mode):
     with tempfile.TemporaryDirectory(prefix='archx-synthetic-nat-') as tmp:
         for reset in (False,True):
             p=policy(override={'max_requests':5,'ip_max_requests':5,'device_max_requests':1,'ip_challenge_after':3})
-            e=Engine(p,secret=SECRET,clock=lambda:1000) if mode=='memory' else SQLiteEngine(Path(tmp)/f'{int(reset)}.sqlite',p,SECRET,clock=lambda:1000)
+            e=Engine(p,secret=SECRET,clock=lambda:1000) if mode=='memory' else SQLiteEngine(Path(tmp)/f'{int(reset)}.sqlite',p,SECRET, open_mode='create-or-open',clock=lambda:1000)
             gate=RequestService(e); counts=collections.Counter(); resets=0
             for i in range(30):
                 # An explicitly assumed trusted operator approves this intervention;

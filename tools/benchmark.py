@@ -27,5 +27,5 @@ p=policy(override={'max_requests':10000})
 secret=b'synthetic-benchmark-secret-0123456789'
 with tempfile.TemporaryDirectory() as d:
     memory=measure(lambda:Engine(p,secret=secret,clock=lambda:1700000000.0))
-    sqlite=measure(lambda:SQLiteEngine(str(Path(d)/'benchmark.sqlite'),p,secret,clock=lambda:1700000000.0))
+    sqlite=measure(lambda:SQLiteEngine(str(Path(d)/'benchmark.sqlite'),p,secret, open_mode='create-or-open',clock=lambda:1700000000.0))
 print(json.dumps({'description':'synthetic single-process sequential microbenchmark; runner-specific, not a capacity target','memory':memory,'sqlite':sqlite},sort_keys=True))

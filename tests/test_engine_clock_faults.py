@@ -24,7 +24,7 @@ class EngineClockFaultTests(unittest.TestCase):
                 now = [1000.0]
                 settings = policy(override={'max_requests': 1, 'window_seconds': 60, 'history_seconds': 120})
                 engine = (Engine(settings, SECRET, clock=lambda: now[0]) if mode == 'memory' else
-                          SQLiteEngine(Path(tmp) / 'state.sqlite', settings, SECRET, clock=lambda: now[0]))
+                          SQLiteEngine(Path(tmp) / 'state.sqlite', settings, SECRET, open_mode='create-or-open', clock=lambda: now[0]))
                 self.assertEqual(engine.check(BODY, PEER)['decision'], 'allow')
                 def state():
                     if mode == 'memory':
@@ -54,7 +54,7 @@ class EngineClockFaultTests(unittest.TestCase):
                 def clock(): return samples.pop(0)
                 settings = policy()
                 engine = (Engine(settings, SECRET, clock=clock) if mode == 'memory' else
-                          SQLiteEngine(Path(tmp) / 'state.sqlite', settings, SECRET, clock=clock))
+                          SQLiteEngine(Path(tmp) / 'state.sqlite', settings, SECRET, open_mode='create-or-open', clock=clock))
                 self.assertEqual(engine.check(BODY, PEER)['decision'], 'storage_error')
                 if mode == 'memory': self.assertEqual(engine.windows, {})
                 else:
@@ -70,7 +70,7 @@ class EngineClockFaultTests(unittest.TestCase):
                     return 1000.0
                 settings = policy(override={'max_requests': 1})
                 engine = (Engine(settings, SECRET, clock=clock) if mode == 'memory' else
-                          SQLiteEngine(Path(tmp) / 'state.sqlite', settings, SECRET, clock=clock))
+                          SQLiteEngine(Path(tmp) / 'state.sqlite', settings, SECRET, open_mode='create-or-open', clock=clock))
                 self.assertEqual(engine.check(BODY, PEER)['decision'], 'allow')
                 state['fail'] = True
                 result = engine.check(BODY, PEER)

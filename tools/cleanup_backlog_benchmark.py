@@ -25,7 +25,7 @@ def run(mode, population):
     body = {'signals':{'machine_id':synthetic_signal('machine_id','backlog-target')}}
     with tempfile.TemporaryDirectory(prefix='archx-cleanup-profile-') as tmp:
         p = policy(override={'window_seconds':60, 'max_requests':10000})
-        e = Engine(p, secret=SECRET, clock=lambda:now, max_entries=population+8) if mode == 'memory' else SQLiteEngine(Path(tmp)/'state.sqlite', p, SECRET, clock=lambda:now, max_entries=population+8)
+        e = Engine(p, secret=SECRET, clock=lambda:now, max_entries=population+8) if mode == 'memory' else SQLiteEngine(Path(tmp)/'state.sqlite', p, SECRET, open_mode='create-or-open', clock=lambda:now, max_entries=population+8)
         target = e.token('machine_id', body['signals']['machine_id'])
         if mode == 'memory':
             for i in range(population):

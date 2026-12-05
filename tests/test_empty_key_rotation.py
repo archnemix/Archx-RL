@@ -31,7 +31,7 @@ class RotationTests(unittest.TestCase):
         self.request = {'signals': {'machine_id': synthetic_signal('machine_id', 'rotation')}}
 
     def engine(self, secret):
-        return SQLiteEngine(self.path, self.settings, secret, clock=lambda: self.now[0])
+        return SQLiteEngine(self.path, self.settings, secret, open_mode='create-or-open', clock=lambda: self.now[0])
 
     def test_empty_transition_restart_refused_rollback_and_eventual_reverse(self):
         # Replay schema and its marker are allowed if empty.
@@ -83,7 +83,7 @@ class RotationTests(unittest.TestCase):
                            "INSERT INTO meta VALUES ('unknown', '1')", "INSERT INTO meta VALUES ('replay_schema_v1', '1')"):
             with self.subTest(alteration=alteration), tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / 'state.sqlite'
-                engine = SQLiteEngine(path, self.settings, OLD, clock=lambda: self.now[0])
+                engine = SQLiteEngine(path, self.settings, OLD, open_mode='create-or-open', clock=lambda: self.now[0])
                 with engine.connect() as con: con.execute(alteration)
                 with self.assertRaisesRegex(ValueError, 'Unknown or incomplete'): rotate_empty_key(engine, NEW)
                 with sqlite3.connect(path) as con:

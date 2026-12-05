@@ -5,13 +5,19 @@ on:
     - cron: '19 4 * * 2'
   workflow_dispatch:
   push:
-    branches: [arena/328e63a8-archx-rl]
     paths:
       - '.github/workflows/scheduled-fuzz.yml'
       - 'tests/fuzz_smbios*'
       - 'tests/fuzz_core*'
       - 'tests/fuzz_python*'
       - 'tests/requirements-fuzz.txt'
+      - 'tests/platform/synthetic_collector.c'
+      - 'src/**'
+      - 'include/**'
+      - 'demo/signal_validation.py'
+      - 'demo/sealed_payload.py'
+      - 'demo/security.py'
+      - 'demo/requirements-secure.txt'
 permissions:
   contents: read
 concurrency:

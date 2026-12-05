@@ -25,7 +25,7 @@ def tok(s): return hashlib.sha256(s.encode()).hexdigest()[:32]
 def req(account='a', **values): return {'account':account,'signals':{'machine_id':tok('machine'),**values}}
 def child(db, queue):
     try:
-        e=SQLiteEngine(db,policy(override={'max_requests':5}),SECRET,clock=lambda:1700000000.0)
+        e=SQLiteEngine(db,policy(override={'max_requests':5}),SECRET, open_mode='create-or-open',clock=lambda:1700000000.0)
         queue.put([e.check(req(str(i)),'192.0.2.1')['decision'] for i in range(10)])
     except Exception as exc: queue.put(['error:'+str(exc)])
 
@@ -34,7 +34,7 @@ class PersistentTests(unittest.TestCase):
         self.tmp=tempfile.TemporaryDirectory(); self.path=str(Path(self.tmp.name)/'state.sqlite'); self.now=[1700000000.0]
     def tearDown(self): self.tmp.cleanup()
     def engine(self, **opts):
-        return SQLiteEngine(self.path,policy(override=opts or None),SECRET,clock=lambda:self.now[0])
+        return SQLiteEngine(self.path,policy(override=opts or None),SECRET, open_mode='create-or-open',clock=lambda:self.now[0])
     def test_restarts_and_history_retention(self):
         e=self.engine(window_seconds=60,history_seconds=3600,max_requests=2)
         self.assertEqual(e.check(req(),'192.0.2.1')['relation'],'new')
@@ -47,9 +47,9 @@ class PersistentTests(unittest.TestCase):
         self.assertEqual(e.check(req('e'),'203.0.113.3')['relation'],'new')
     def test_wrong_secret_and_policy_fail_closed(self):
         self.engine()
-        with self.assertRaises(ValueError): SQLiteEngine(self.path,policy(),b'x'*32)
-        with self.assertRaises(ValueError): SQLiteEngine(self.path,policy('hard'),SECRET)
-        with self.assertRaises(ValueError): SQLiteEngine(self.path,policy(),b'short')
+        with self.assertRaises(ValueError): SQLiteEngine(self.path,policy(),b'x'*32, open_mode='create-or-open')
+        with self.assertRaises(ValueError): SQLiteEngine(self.path,policy('hard'),SECRET, open_mode='create-or-open')
+        with self.assertRaises(ValueError): SQLiteEngine(self.path,policy(),b'short', open_mode='create-or-open')
     def test_old_schema_rejected(self):
         self.engine()
         with sqlite3.connect(self.path) as db: db.execute("UPDATE meta SET value='2' WHERE name='schema'")
@@ -63,7 +63,7 @@ class PersistentTests(unittest.TestCase):
                 if kind == 'unrelated':
                     with sqlite3.connect(path) as db: db.execute('CREATE TABLE unrelated (value TEXT)')
                 with self.assertRaisesRegex(ValueError, 'schema'):
-                    SQLiteEngine(path, policy(), SECRET)
+                    SQLiteEngine(path, policy(), SECRET, open_mode='create-or-open')
                 with sqlite3.connect(path) as db:
                     names = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 self.assertNotIn('windows', names)
@@ -75,11 +75,11 @@ class PersistentTests(unittest.TestCase):
                                   ('windows_start', 'INDEX'), ('signals_lookup', 'INDEX')):
             with self.subTest(name=name):
                 path = str(Path(self.tmp.name) / (name + '.sqlite'))
-                e = SQLiteEngine(path, policy(override={'max_requests':1}), SECRET, clock=lambda:self.now[0])
+                e = SQLiteEngine(path, policy(override={'max_requests':1}), SECRET, open_mode='create-or-open', clock=lambda:self.now[0])
                 self.assertEqual(e.check(req(), '192.0.2.1')['decision'], 'allow')
                 with sqlite3.connect(path) as db: db.execute(f'DROP {object_type} {name}')
                 with self.assertRaisesRegex(ValueError, 'schema'):
-                    SQLiteEngine(path, policy(override={'max_requests':1}), SECRET)
+                    SQLiteEngine(path, policy(override={'max_requests':1}), SECRET, open_mode='create-or-open')
                 with sqlite3.connect(path) as db:
                     self.assertIsNone(db.execute('SELECT name FROM sqlite_master WHERE name=?', (name,)).fetchone())
 
@@ -87,10 +87,10 @@ class PersistentTests(unittest.TestCase):
         for field in ('schema', 'key_check', 'policy_check'):
             with self.subTest(field=field):
                 path = str(Path(self.tmp.name) / (field + '.sqlite'))
-                SQLiteEngine(path, policy(), SECRET)
+                SQLiteEngine(path, policy(), SECRET, open_mode='create-or-open')
                 with sqlite3.connect(path) as db: db.execute('DELETE FROM meta WHERE name=?', (field,))
                 with self.assertRaisesRegex(ValueError, 'schema'):
-                    SQLiteEngine(path, policy(), SECRET)
+                    SQLiteEngine(path, policy(), SECRET, open_mode='create-or-open')
                 with sqlite3.connect(path) as db:
                     self.assertIsNone(db.execute('SELECT value FROM meta WHERE name=?', (field,)).fetchone())
 
@@ -130,7 +130,7 @@ class PersistentTests(unittest.TestCase):
         os.chmod(self.path,0o644)
         with self.assertRaises(ValueError):self.engine()
         link=str(Path(self.tmp.name)/'link.sqlite');os.symlink(self.path,link)
-        with self.assertRaises(OSError): SQLiteEngine(link,policy(),SECRET)
+        with self.assertRaises(OSError): SQLiteEngine(link,policy(),SECRET, open_mode='create-or-open')
     def test_atomic_threads_across_instances(self):
         self.engine(max_requests=5)
         engines=[self.engine(max_requests=5) for _ in range(4)]
@@ -166,7 +166,7 @@ class PersistentTests(unittest.TestCase):
         # must be refreshed, but each identical snapshot consumes one slot.
         settings=policy(override={'history_seconds':60,'window_seconds':60,'max_requests':100})
         memory=Engine(settings,SECRET,clock=lambda:self.now[0])
-        persistent=SQLiteEngine(self.path,settings,SECRET,clock=lambda:self.now[0])
+        persistent=SQLiteEngine(self.path,settings,SECRET, open_mode='create-or-open',clock=lambda:self.now[0])
         def counts():
             with sqlite3.connect(self.path) as db:
                 return len(memory.observations), db.execute('SELECT count(*) FROM observations').fetchone()[0]
@@ -226,7 +226,7 @@ class PersistentTests(unittest.TestCase):
         self.assertEqual(e.check(req(),'192.0.2.1')['relation'],'new')
         self.assertEqual(e.check(req(),'192.0.2.1')['decision'],'rate_limited')
     def test_capacity_fail_closed(self):
-        e=SQLiteEngine(self.path,policy(override={'max_requests':100,'history_seconds':3600}),SECRET,clock=lambda:self.now[0],max_entries=2)
+        e=SQLiteEngine(self.path,policy(override={'max_requests':100,'history_seconds':3600}),SECRET, open_mode='create-or-open',clock=lambda:self.now[0],max_entries=2)
         self.assertEqual(e.check(req(),'192.0.2.1')['decision'],'allow')
         self.assertEqual(e.check(req('b'),'192.0.2.1')['decision'],'allow')
         self.assertEqual(e.check(req('c'),'192.0.2.2')['decision'],'capacity_exceeded')
@@ -262,7 +262,7 @@ class PersistentTests(unittest.TestCase):
     def test_shared_capacity_denial_does_not_charge_and_retry(self):
         p=policy(override={'max_requests':2,'window_seconds':60})
         memory=Engine(p,secret=SECRET,clock=lambda:self.now[0],max_entries=2)
-        db=SQLiteEngine(self.path,p,SECRET,clock=lambda:self.now[0],max_entries=2)
+        db=SQLiteEngine(self.path,p,SECRET, open_mode='create-or-open',clock=lambda:self.now[0],max_entries=2)
         engines=(memory,db)
         def both(payload, peer):
             results=[engine.check(payload,peer) for engine in engines]
@@ -282,7 +282,7 @@ class PersistentTests(unittest.TestCase):
     def test_shared_malformed_precharge_contract(self):
         p=policy(override={'max_requests':1,'window_seconds':60})
         memory=Engine(p,secret=SECRET,clock=lambda:self.now[0])
-        db=SQLiteEngine(self.path,p,SECRET,clock=lambda:self.now[0])
+        db=SQLiteEngine(self.path,p,SECRET, open_mode='create-or-open',clock=lambda:self.now[0])
         for engine in (memory,db): self.assertIsNone(engine.reject_malformed('192.0.2.1'))
         results=[engine.check(req(),'192.0.2.1') for engine in (memory,db)]
         self.assertEqual(results[0],results[1])
@@ -297,7 +297,7 @@ class PersistentTests(unittest.TestCase):
     def test_bounded_window_and_history_backlog_parity(self):
         p=policy(override={'max_requests':1000,'window_seconds':60,'history_seconds':60})
         memory=Engine(p,secret=SECRET,clock=lambda:self.now[0],max_entries=200)
-        db=SQLiteEngine(self.path,p,SECRET,clock=lambda:self.now[0],max_entries=200)
+        db=SQLiteEngine(self.path,p,SECRET, open_mode='create-or-open',clock=lambda:self.now[0],max_entries=200)
         for i in range(70):
             data={'signals':{'machine_id':synthetic_signal('machine_id',str(i))}}
             for engine in (memory,db): self.assertEqual(engine.check(data,'192.0.2.1')['decision'],'allow')
@@ -317,7 +317,7 @@ class PersistentTests(unittest.TestCase):
         rng = random.Random(223711)
         p = policy('standard', override={'max_requests':10000, 'history_seconds':60, 'window_seconds':3})
         memory = Engine(p, secret=SECRET, clock=lambda:self.now[0], max_entries=12)
-        db = SQLiteEngine(self.path, p, SECRET, clock=lambda:self.now[0], max_entries=12)
+        db = SQLiteEngine(self.path, p, SECRET, open_mode='create-or-open', clock=lambda:self.now[0], max_entries=12)
         payloads = []
         for step in range(450):
             self.now[0] += rng.choice((0, 1, 2, 10))
@@ -335,7 +335,7 @@ class PersistentTests(unittest.TestCase):
     def test_memory_and_database_agree(self):
         p=policy(override={'max_requests':100})
         memory=Engine(p,secret=SECRET,clock=lambda:self.now[0])
-        db=SQLiteEngine(self.path,p,SECRET,clock=lambda:self.now[0])
+        db=SQLiteEngine(self.path,p,SECRET, open_mode='create-or-open',clock=lambda:self.now[0])
         requests=[(req(), '192.0.2.1'),(req('b'),'198.51.100.1'),({'account':'c','signals':{'machine_id':tok('different')}},'192.0.2.1'),(req('d',product_uuid=synthetic_signal('product_uuid','uuid')),'203.0.113.5')]
         for data,ip in requests:
             a,b=memory.check(data,ip),db.check(data,ip)

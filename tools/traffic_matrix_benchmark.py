@@ -76,7 +76,7 @@ def run_case(mode,state,transport,traffic,count):
     settings=policy(override={'max_requests':10000,'ip_max_requests':threshold,'window_seconds':60,'history_seconds':3600})
     now=[1000]
     with tempfile.TemporaryDirectory(prefix='archx-traffic-matrix-') as tmp:
-        engine=Engine(settings,secret=SECRET,clock=lambda:now[0],max_entries=CAPACITY) if mode=='memory' else SQLiteEngine(Path(tmp)/'state.sqlite',settings,SECRET,clock=lambda:now[0],max_entries=CAPACITY)
+        engine=Engine(settings,secret=SECRET,clock=lambda:now[0],max_entries=CAPACITY) if mode=='memory' else SQLiteEngine(Path(tmp)/'state.sqlite',settings,SECRET, open_mode='create-or-open',clock=lambda:now[0],max_entries=CAPACITY)
         for i in range(population):
             if engine.check(body('preload-'+str(i)),PEER)['decision']!='allow': raise RuntimeError('preload failed')
         if traffic=='rate_limited' and not population:

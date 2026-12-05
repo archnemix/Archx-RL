@@ -41,7 +41,7 @@ class SQLiteProcessExitTests(unittest.TestCase):
         for commit in (False, True):
             with self.subTest(committed=commit), tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / 'state.sqlite'
-                engine = SQLiteEngine(path, SETTINGS, SECRET, clock=lambda: 1000)
+                engine = SQLiteEngine(path, SETTINGS, SECRET, open_mode='create-or-open', clock=lambda: 1000)
                 self.assertEqual(engine.check(BODY, PEER)['decision'], 'allow')
                 replay = SQLiteReplay(engine)
                 token = replay.issue(PEER)
@@ -69,7 +69,7 @@ class SQLiteProcessExitTests(unittest.TestCase):
                     self.assertEqual(con.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
                     after = sorted(row[0] for row in con.execute('SELECT count FROM windows'))
                 self.assertEqual(after, [2, 2] if commit else before)
-                restarted = SQLiteEngine(path, SETTINGS, SECRET, clock=lambda: 1000)
+                restarted = SQLiteEngine(path, SETTINGS, SECRET, open_mode='create-or-open', clock=lambda: 1000)
                 replay_after = SQLiteReplay(restarted)
                 self.assertEqual(replay_after.consume(token, PEER), not commit)
                 self.assertFalse(replay_after.consume(token, PEER))
