@@ -73,7 +73,7 @@ class TransportRotationTests(unittest.TestCase):
             path = str(Path(tmp) / 'state.sqlite')
             def service(keys):
                 engine = SQLiteEngine(path, settings, secret, open_mode='create-or-open', clock=lambda: 1700000000.0)
-                return RequestService(engine, sealed_key=TransportKeyRing(keys), replay=SQLiteReplay(engine))
+                return RequestService(engine, sealed_key=TransportKeyRing(keys), replay=SQLiteReplay(engine, initialize=True))
             old = service({'old': bytes(self.old)})
             new = service({'new': bytes(self.new)})
             nonce = old.challenge(peer)['nonce']
@@ -103,7 +103,7 @@ class TransportRotationTests(unittest.TestCase):
             path = str(Path(tmp) / 'state.sqlite')
             def service(version, key, ring):
                 engine = VersionedSQLiteEngine(path, settings, key, open_mode='create-or-open', key_version=version, clock=lambda: now[0])
-                return RequestService(engine, sealed_key=TransportKeyRing(ring), replay=SQLiteReplay(engine))
+                return RequestService(engine, sealed_key=TransportKeyRing(ring), replay=SQLiteReplay(engine, initialize=True))
             old = service('pseudonym-1', secret, {'old': bytes(self.old)})
             nonce = old.challenge(peer)['nonce']
             payload = {'nonce': nonce, 'signals': {'machine_id': synthetic_signal('machine_id', 'combined')}}
@@ -131,7 +131,7 @@ class TransportRotationTests(unittest.TestCase):
             path = str(Path(tmp) / 'state.sqlite')
             def service(keys):
                 engine = SQLiteEngine(path, settings, secret, open_mode='create-or-open', clock=lambda: 1700000000.0)
-                return RequestService(engine, sealed_key=TransportKeyRing(keys), replay=SQLiteReplay(engine))
+                return RequestService(engine, sealed_key=TransportKeyRing(keys), replay=SQLiteReplay(engine, initialize=True))
             def box(gate, peer, name, key, seed, nonce=None):
                 nonce = nonce or gate.challenge(peer)['nonce']
                 return seal_v3({'nonce': nonce, 'signals': {'machine_id': synthetic_signal('machine_id', seed)}},

@@ -72,7 +72,7 @@ class FrozenBackupProcessExitTests(unittest.TestCase):
         self.anchor = anchor_dir / 'anchor'
         self.engine = SQLiteEngine(self.path, SETTINGS, SECRET, open_mode='create-or-open', clock=lambda: 1000)
         self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
-        self.nonce = SQLiteReplay(self.engine).issue(PEER)
+        self.nonce = SQLiteReplay(self.engine, initialize=True).issue(PEER)
 
     def assert_frozen_closed(self):
         with sqlite3.connect(self.path) as con:
@@ -82,7 +82,7 @@ class FrozenBackupProcessExitTests(unittest.TestCase):
             self.assertEqual(con.execute('SELECT COUNT(*) FROM windows').fetchone()[0], 2)
         restarted = SQLiteEngine(self.path, SETTINGS, SECRET, open_mode='create-or-open', clock=lambda: 1000)
         self.assertEqual(restarted.check(BODY, PEER)['decision'], 'storage_error')
-        with self.assertRaises(ReplayUnavailable): SQLiteReplay(restarted)
+        with self.assertRaises(ReplayUnavailable): SQLiteReplay(restarted, initialize=True)
         with self.assertRaises(FileNotFoundError): resume_frozen(restarted, self.anchor)
 
     def test_exit_after_freeze_commit_leaves_source_frozen(self):

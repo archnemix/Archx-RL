@@ -35,7 +35,7 @@ class RotationTests(unittest.TestCase):
 
     def test_empty_transition_restart_refused_rollback_and_eventual_reverse(self):
         # Replay schema and its marker are allowed if empty.
-        replay = SQLiteReplay(self.old)
+        replay = SQLiteReplay(self.old, initialize=True)
         stale = self.engine(OLD)
         rotate_empty_key(self.old, NEW)
         with self.assertRaises(ValueError): self.engine(OLD)
@@ -62,7 +62,7 @@ class RotationTests(unittest.TestCase):
 
     def test_refuses_all_state_even_when_expired_until_explicit_cleanup(self):
         self.assertEqual(self.old.check(self.request, PEER)['decision'], 'allow')
-        replay = SQLiteReplay(self.old, ttl=3)
+        replay = SQLiteReplay(self.old, ttl=3, initialize=True)
         nonce = replay.issue(PEER)
         with self.assertRaisesRegex(ValueError, 'empty store'): rotate_empty_key(self.old, NEW)
         self.assertTrue(replay.consume(nonce, PEER))

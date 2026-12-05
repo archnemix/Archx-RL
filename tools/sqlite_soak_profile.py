@@ -30,7 +30,7 @@ def worker(path, kind, seconds, nonces, reserved, barrier, queue):
     try:
         metrics=ServiceMetrics()
         engine=SQLiteEngine(path,SETTINGS,SECRET, open_mode='create-or-open',clock=lambda:1000,metrics=metrics)
-        replay=SQLiteReplay(engine) if kind in ('replay','fault') else None
+        replay=SQLiteReplay(engine, initialize=True) if kind in ('replay','fault') else None
         if kind=='fault':
             engine.connect=lambda: sqlite3.connect(Path(path).as_uri()+'?mode=ro',uri=True,timeout=5,isolation_level=None)
         barrier.wait(30)
@@ -81,7 +81,7 @@ def run(seconds=8, nonce_count=40):
     with tempfile.TemporaryDirectory(prefix='archx-soak-') as tmp:
         path=str(Path(tmp)/'state.sqlite')
         e=SQLiteEngine(path,SETTINGS,SECRET, open_mode='create-or-open',clock=lambda:1000)
-        replay=SQLiteReplay(e,capacity=200,per_peer=200)
+        replay=SQLiteReplay(e,capacity=200,per_peer=200, initialize=True)
         nonces=[replay.issue(PEER) for _ in range(nonce_count)]
         reserved=replay.issue(PEER)
         # Deliberately pin a read snapshot throughout the run to observe WAL growth.

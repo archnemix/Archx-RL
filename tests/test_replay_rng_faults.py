@@ -22,7 +22,7 @@ class ReplayRngFaultTests(unittest.TestCase):
         for mode in ('memory', 'sqlite'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 engine = SQLiteEngine(Path(tmp) / 'state.sqlite', policy(), SECRET, open_mode='create-or-open', clock=lambda: 1000)
-                store = (MemoryReplay(SECRET, lambda: 1000) if mode == 'memory' else SQLiteReplay(engine))
+                store = (MemoryReplay(SECRET, lambda: 1000) if mode == 'memory' else SQLiteReplay(engine, initialize=True))
                 with mock.patch('replay.secrets.token_urlsafe', return_value=TOKEN):
                     token = store.issue(PEER)
                     with self.assertRaises(ReplayUnavailable): store.issue('192.0.2.2')
@@ -34,7 +34,7 @@ class ReplayRngFaultTests(unittest.TestCase):
         for mode in ('memory', 'sqlite'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 engine = SQLiteEngine(Path(tmp) / 'state.sqlite', policy(), SECRET, open_mode='create-or-open', clock=lambda: 1000)
-                store = (MemoryReplay(SECRET, lambda: 1000) if mode == 'memory' else SQLiteReplay(engine))
+                store = (MemoryReplay(SECRET, lambda: 1000) if mode == 'memory' else SQLiteReplay(engine, initialize=True))
                 def attempt(_):
                     try: return store.issue(PEER)
                     except ReplayUnavailable: return None
@@ -49,7 +49,7 @@ class ReplayRngFaultTests(unittest.TestCase):
         for mode in ('memory', 'sqlite'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 engine = SQLiteEngine(Path(tmp) / 'state.sqlite', policy(), SECRET, open_mode='create-or-open', clock=lambda: 1000)
-                store = (MemoryReplay(SECRET, lambda: 1000) if mode == 'memory' else SQLiteReplay(engine))
+                store = (MemoryReplay(SECRET, lambda: 1000) if mode == 'memory' else SQLiteReplay(engine, initialize=True))
                 for bad in (None, 123, 'short', '!' * 43, 'é' * 43):
                     with self.subTest(bad=repr(bad)[:20]), mock.patch('replay.secrets.token_urlsafe', return_value=bad):
                         with self.assertRaises(ReplayUnavailable): store.issue(PEER)

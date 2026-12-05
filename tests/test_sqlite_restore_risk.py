@@ -26,7 +26,7 @@ class RestoreRiskTest(unittest.TestCase):
         secret = b'synthetic-restore-test-secret-0123456789'
         clock = lambda: 1700000000.0
         engine = SQLiteEngine(source, settings, secret, open_mode='create-or-open', clock=clock)
-        replay = SQLiteReplay(engine)
+        replay = SQLiteReplay(engine, initialize=True)
         anchor = engine.connect()  # keep WAL available while subsequent writes commit
         self.addCleanup(anchor.close)
         anchor.execute('SELECT count(*) FROM meta').fetchone()
@@ -53,7 +53,7 @@ class RestoreRiskTest(unittest.TestCase):
             backup.backup(destination)
         stale = SQLiteEngine(restored, settings, secret, open_mode='create-or-open', clock=clock)
         self.assertEqual(stale.check(request('third'), peer)['decision'], 'allow')
-        self.assertTrue(SQLiteReplay(stale).consume(nonce, peer))
+        self.assertTrue(SQLiteReplay(stale, initialize=True).consume(nonce, peer))
 
 
 if __name__ == '__main__': unittest.main(verbosity=2)

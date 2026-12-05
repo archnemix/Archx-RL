@@ -22,7 +22,7 @@ class ReplayClockFaultTests(unittest.TestCase):
                 now = [1000.0]
                 engine = SQLiteEngine(str(Path(tmp) / 'state.sqlite'), policy(), SECRET, open_mode='create-or-open', clock=lambda: now[0])
                 store = (MemoryReplay(SECRET, lambda: now[0], ttl=10) if mode == 'memory'
-                         else SQLiteReplay(engine, ttl=10))
+                         else SQLiteReplay(engine, ttl=10, initialize=True))
                 token = store.issue(PEER)
                 def state():
                     if mode == 'memory': return copy.deepcopy(store.pending)
@@ -75,7 +75,7 @@ class ReplayClockFaultTests(unittest.TestCase):
                     if state['fail']: raise RuntimeError('sensitive clock detail')
                     return 1000.0
                 engine = SQLiteEngine(str(Path(tmp) / 'state.sqlite'), policy(), SECRET, open_mode='create-or-open', clock=clock)
-                store = MemoryReplay(SECRET, clock) if mode == 'memory' else SQLiteReplay(engine)
+                store = MemoryReplay(SECRET, clock) if mode == 'memory' else SQLiteReplay(engine, initialize=True)
                 token = store.issue(PEER)
                 state['fail'] = True
                 with self.assertRaises(ReplayUnavailable) as cm: store.consume(token, PEER)

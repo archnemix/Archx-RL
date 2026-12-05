@@ -18,7 +18,7 @@ from sqlite_engine import SQLiteEngine
 
 def consume_in_process(path, token, queue):
     engine = SQLiteEngine(path, policy(), b'x' * 32, open_mode='create-or-open', clock=lambda: 1000.0)
-    store = SQLiteReplay(engine)
+    store = SQLiteReplay(engine, initialize=True)
     queue.put(store.consume(token, '192.0.2.1'))
 
 
@@ -35,7 +35,7 @@ class ReplayTests(unittest.TestCase):
     def stores(self):
         engine = SQLiteEngine(self.path, policy(), self.secret, open_mode='create-or-open', clock=lambda: self.now[0])
         return [MemoryReplay(self.secret, lambda: self.now[0], ttl=10, capacity=3, per_peer=2),
-                SQLiteReplay(engine, ttl=10, capacity=3, per_peer=2)]
+                SQLiteReplay(engine, ttl=10, capacity=3, per_peer=2, initialize=True)]
 
     def test_single_use_expiry_peer_and_capacity(self):
         for store in self.stores():
@@ -56,7 +56,7 @@ class ReplayTests(unittest.TestCase):
 
     def test_sqlite_restart_and_concurrent_consumption(self):
         engine = SQLiteEngine(self.path, policy(), self.secret, open_mode='create-or-open', clock=lambda: self.now[0])
-        store = SQLiteReplay(engine)
+        store = SQLiteReplay(engine, initialize=True)
         token = store.issue('192.0.2.1')
         restarted = SQLiteReplay(SQLiteEngine(self.path, policy(), self.secret, open_mode='create-or-open', clock=lambda: self.now[0]))
         with ThreadPoolExecutor(max_workers=12) as pool:
@@ -69,7 +69,7 @@ class ReplayTests(unittest.TestCase):
 
     def test_concurrent_processes_share_replay_state(self):
         engine = SQLiteEngine(self.path, policy(), self.secret, open_mode='create-or-open', clock=lambda: self.now[0])
-        token = SQLiteReplay(engine).issue('192.0.2.1')
+        token = SQLiteReplay(engine, initialize=True).issue('192.0.2.1')
         ctx = multiprocessing.get_context('spawn'); queue = ctx.Queue()
         processes = [ctx.Process(target=consume_in_process, args=(self.path,token,queue)) for _ in range(4)]
         for proc in processes: proc.start()
@@ -85,7 +85,7 @@ class ReplayTests(unittest.TestCase):
             store = MemoryReplay(self.secret, lambda: self.now[0], ttl=10)
         else:
             engine = SQLiteEngine(self.path, policy(), self.secret, open_mode='create-or-open', clock=lambda: self.now[0])
-            store = SQLiteReplay(engine, ttl=10)
+            store = SQLiteReplay(engine, ttl=10, initialize=True)
         token = store.issue(peer) if operation == 'consume' else None
         started = threading.Event()
         if mode == 'memory':
@@ -137,13 +137,44 @@ class ReplayTests(unittest.TestCase):
     def test_sqlite_challenge_issue_wait(self): self.assert_delayed_replay('sqlite', 'issue')
     def test_sqlite_challenge_consume_wait(self): self.assert_delayed_replay('sqlite', 'consume')
 
+    def test_explicit_initialization_and_loss_of_entire_replay_schema(self):
+        engine = SQLiteEngine(self.path, policy(), self.secret, open_mode='create-new', clock=lambda: self.now[0])
+        with self.assertRaises(ReplayUnavailable):
+            SQLiteReplay(engine)
+        store = SQLiteReplay(engine, initialize=True)
+        token = store.issue('192.0.2.1')
+        reopened = SQLiteReplay(engine)
+        self.assertTrue(reopened.consume(token, '192.0.2.1'))
+        with sqlite3.connect(self.path) as db:
+            db.execute('DROP TABLE replay_challenges_v1')
+            db.execute("DELETE FROM meta WHERE name='replay_schema_v1'")
+        with self.assertRaises(ReplayUnavailable):
+            SQLiteReplay(engine)
+        with self.assertRaises(ReplayUnavailable):
+            store.issue('192.0.2.1')
+        with sqlite3.connect(self.path) as db:
+            self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='replay_challenges_v1'").fetchone())
+            self.assertIsNone(db.execute("SELECT value FROM meta WHERE name='replay_schema_v1'").fetchone())
+
+    def test_marker_loss_requires_explicit_adoption_and_fences_live_instance(self):
+        engine = SQLiteEngine(self.path, policy(), self.secret, open_mode='create-new', clock=lambda: self.now[0])
+        store = SQLiteReplay(engine, initialize=True)
+        token = store.issue('192.0.2.1')
+        with sqlite3.connect(self.path) as db:
+            db.execute("DELETE FROM meta WHERE name='replay_schema_v1'")
+        with self.assertRaises(ReplayUnavailable): SQLiteReplay(engine)
+        with self.assertRaises(ReplayUnavailable): store.consume(token, '192.0.2.1')
+        adopted = SQLiteReplay(engine, initialize=True)
+        self.assertTrue(adopted.consume(token, '192.0.2.1'))
+        self.assertFalse(adopted.consume(token, '192.0.2.1'))
+
     def test_replay_table_loss_fails_closed_on_restart(self):
         engine = SQLiteEngine(self.path, policy(), self.secret, open_mode='create-or-open', clock=lambda: self.now[0])
-        store = SQLiteReplay(engine)
+        store = SQLiteReplay(engine, initialize=True)
         store.issue('192.0.2.1')
         with sqlite3.connect(self.path) as db:
             db.execute('DROP TABLE replay_challenges_v1')
-        with self.assertRaises(ReplayUnavailable): SQLiteReplay(engine)
+        with self.assertRaises(ReplayUnavailable): SQLiteReplay(engine, initialize=True)
         with sqlite3.connect(self.path) as db:
             self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='replay_challenges_v1'").fetchone())
         with self.assertRaises(ReplayUnavailable): store.issue('192.0.2.1')
@@ -153,12 +184,12 @@ class ReplayTests(unittest.TestCase):
             with self.subTest(damage=damage):
                 path = str(Path(self.tmp.name) / (damage + '.sqlite'))
                 engine = SQLiteEngine(path, policy(), self.secret, open_mode='create-or-open', clock=lambda: self.now[0])
-                store = SQLiteReplay(engine)
+                store = SQLiteReplay(engine, initialize=True)
                 token = store.issue('192.0.2.1')
                 with sqlite3.connect(path) as db:
                     if damage == 'index': db.execute('DROP INDEX replay_challenges_peer')
                     else: db.execute('ALTER TABLE replay_challenges_v1 ADD COLUMN unexpected TEXT')
-                with self.assertRaises(ReplayUnavailable): SQLiteReplay(engine)
+                with self.assertRaises(ReplayUnavailable): SQLiteReplay(engine, initialize=True)
                 # No startup repair or challenge deletion occurred.
                 with sqlite3.connect(path) as db:
                     self.assertEqual(db.execute('SELECT count(*) FROM replay_challenges_v1').fetchone()[0], 1)
@@ -166,11 +197,11 @@ class ReplayTests(unittest.TestCase):
 
     def test_legacy_replay_schema_adopted_without_reset(self):
         engine = SQLiteEngine(self.path, policy(), self.secret, open_mode='create-or-open', clock=lambda: self.now[0])
-        store = SQLiteReplay(engine)
+        store = SQLiteReplay(engine, initialize=True)
         token = store.issue('192.0.2.1')
         with sqlite3.connect(self.path) as db:
             db.execute("DELETE FROM meta WHERE name='replay_schema_v1'")
-        adopted = SQLiteReplay(engine)
+        adopted = SQLiteReplay(engine, initialize=True)
         self.assertTrue(adopted.consume(token, '192.0.2.1'))
         self.assertFalse(adopted.consume(token, '192.0.2.1'))
         with sqlite3.connect(self.path) as db:
@@ -178,23 +209,23 @@ class ReplayTests(unittest.TestCase):
 
     def test_invalid_replay_marker_fails_closed(self):
         engine = SQLiteEngine(self.path, policy(), self.secret, open_mode='create-or-open', clock=lambda: self.now[0])
-        SQLiteReplay(engine)
+        SQLiteReplay(engine, initialize=True)
         with sqlite3.connect(self.path) as db:
             db.execute("UPDATE meta SET value='unknown' WHERE name='replay_schema_v1'")
-        with self.assertRaises(ReplayUnavailable): SQLiteReplay(engine)
+        with self.assertRaises(ReplayUnavailable): SQLiteReplay(engine, initialize=True)
 
     def test_partial_legacy_schema_is_not_adopted_or_repaired(self):
         engine = SQLiteEngine(self.path, policy(), self.secret, open_mode='create-or-open', clock=lambda: self.now[0])
-        store = SQLiteReplay(engine)
+        store = SQLiteReplay(engine, initialize=True)
         token = store.issue('192.0.2.1')
         with sqlite3.connect(self.path) as db:
             db.execute("DELETE FROM meta WHERE name='replay_schema_v1'")
             db.execute('DROP INDEX replay_challenges_peer')
-        with self.assertRaises(ReplayUnavailable): SQLiteReplay(engine)
+        with self.assertRaises(ReplayUnavailable): SQLiteReplay(engine, initialize=True)
         with sqlite3.connect(self.path) as db:
             self.assertIsNone(db.execute("SELECT value FROM meta WHERE name='replay_schema_v1'").fetchone())
             self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='replay_challenges_peer'").fetchone())
-        self.assertTrue(store.consume(token, '192.0.2.1'))
+        with self.assertRaises(ReplayUnavailable): store.consume(token, '192.0.2.1')
 
     def test_schema_setup_failure_rolls_back_and_closes(self):
         engine = SQLiteEngine(self.path, policy(), self.secret, open_mode='create-or-open', clock=lambda: self.now[0])
@@ -211,24 +242,24 @@ class ReplayTests(unittest.TestCase):
                 self.con.close()
             def __getattr__(self, name): return getattr(self.con, name)
         with mock.patch.object(engine, 'connect', side_effect=lambda: FailingConnection(connect())):
-            with self.assertRaises(ReplayUnavailable): SQLiteReplay(engine)
+            with self.assertRaises(ReplayUnavailable): SQLiteReplay(engine, initialize=True)
         self.assertEqual(closed, [True])
         with sqlite3.connect(self.path) as db:
             self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='replay_challenges_v1'").fetchone())
             self.assertIsNone(db.execute("SELECT value FROM meta WHERE name='replay_schema_v1'").fetchone())
-        self.assertTrue(SQLiteReplay(engine).issue('192.0.2.1'))
+        self.assertTrue(SQLiteReplay(engine, initialize=True).issue('192.0.2.1'))
 
     def test_concurrent_first_replay_initialization(self):
         engine = SQLiteEngine(self.path, policy(), self.secret, open_mode='create-or-open', clock=lambda: self.now[0])
         with ThreadPoolExecutor(max_workers=8) as pool:
-            stores = list(pool.map(lambda _: SQLiteReplay(engine), range(8)))
+            stores = list(pool.map(lambda _: SQLiteReplay(engine, initialize=True), range(8)))
         token = stores[0].issue('192.0.2.1')
         self.assertTrue(stores[-1].consume(token, '192.0.2.1'))
         self.assertFalse(stores[0].consume(token, '192.0.2.1'))
 
     def test_storage_failure_closed(self):
         engine = SQLiteEngine(self.path, policy(), self.secret, open_mode='create-or-open', clock=lambda: self.now[0])
-        store = SQLiteReplay(engine)
+        store = SQLiteReplay(engine, initialize=True)
         token = store.issue('192.0.2.1')
         os.unlink(self.path)
         with self.assertRaises(ReplayUnavailable): store.consume(token, '192.0.2.1')

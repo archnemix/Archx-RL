@@ -32,7 +32,7 @@ class FrozenBackupTests(unittest.TestCase):
         self.settings = policy(override={'max_requests': 1, 'history_seconds': 60})
         self.now = [1700000000.0]
         self.engine = self.open(self.path)
-        self.replay = SQLiteReplay(self.engine, ttl=120)
+        self.replay = SQLiteReplay(self.engine, ttl=120, initialize=True)
         self.request = {'signals': {'machine_id': synthetic_signal('machine_id', 'frozen')}}
 
     def open(self, path, secret=SECRET):
@@ -81,7 +81,7 @@ class FrozenBackupTests(unittest.TestCase):
         def open_at(path, settings):
             return SQLiteEngine(path, settings, SECRET, open_mode='create-or-open', clock=lambda: self.now[0])
         first = open_at(source, old)
-        replay = SQLiteReplay(first, ttl=120)
+        replay = SQLiteReplay(first, ttl=120, initialize=True)
         pending, consumed = replay.issue(PEER), replay.issue(PEER)
         self.assertTrue(replay.consume(consumed, PEER))
         self.assertEqual(first.check(self.request, PEER)['decision'], 'allow')

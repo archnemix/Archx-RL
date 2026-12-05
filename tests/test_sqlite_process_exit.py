@@ -43,7 +43,7 @@ class SQLiteProcessExitTests(unittest.TestCase):
                 path = Path(tmp) / 'state.sqlite'
                 engine = SQLiteEngine(path, SETTINGS, SECRET, open_mode='create-or-open', clock=lambda: 1000)
                 self.assertEqual(engine.check(BODY, PEER)['decision'], 'allow')
-                replay = SQLiteReplay(engine)
+                replay = SQLiteReplay(engine, initialize=True)
                 token = replay.issue(PEER)
                 with sqlite3.connect(path) as con:
                     self.assertEqual(con.execute('PRAGMA journal_mode').fetchone()[0], 'wal')
@@ -70,7 +70,7 @@ class SQLiteProcessExitTests(unittest.TestCase):
                     after = sorted(row[0] for row in con.execute('SELECT count FROM windows'))
                 self.assertEqual(after, [2, 2] if commit else before)
                 restarted = SQLiteEngine(path, SETTINGS, SECRET, open_mode='create-or-open', clock=lambda: 1000)
-                replay_after = SQLiteReplay(restarted)
+                replay_after = SQLiteReplay(restarted, initialize=True)
                 self.assertEqual(replay_after.consume(token, PEER), not commit)
                 self.assertFalse(replay_after.consume(token, PEER))
                 self.assertEqual(restarted.check(BODY, PEER)['decision'], 'allow')

@@ -32,7 +32,7 @@ class VersionedBackupTests(unittest.TestCase):
         self.target = self.root / 'restored'
         self.engine = self.open(self.path)
         self.request = {'signals': {'machine_id': synthetic_signal('machine_id', 'versioned-backup')}}
-        self.replay = SQLiteReplay(self.engine)
+        self.replay = SQLiteReplay(self.engine, initialize=True)
 
     def open(self, path, version='v1'):
         return VersionedSQLiteEngine(path, self.settings, SECRET, open_mode='create-or-open', key_version=version, clock=lambda:self.now[0])
@@ -53,8 +53,8 @@ class VersionedBackupTests(unittest.TestCase):
         self.assertEqual(restored.check(self.request, PEER)['decision'], 'storage_error')
         resume_frozen(restored, self.anchor)
         self.assertEqual(restored.check(self.request, PEER)['decision'], 'rate_limited')
-        self.assertFalse(SQLiteReplay(restored).consume(used, PEER))
-        self.assertTrue(SQLiteReplay(restored).consume(pending, PEER))
+        self.assertFalse(SQLiteReplay(restored, initialize=True).consume(used, PEER))
+        self.assertTrue(SQLiteReplay(restored, initialize=True).consume(pending, PEER))
         self.assertEqual(self.engine.check(self.request, PEER)['decision'], 'storage_error')
         with self.assertRaises((OSError, ValueError)):
             restore_frozen(self.backup, self.anchor, self.root / 'stale', SECRET, self.settings, key_version='v1')
@@ -64,7 +64,7 @@ class VersionedBackupTests(unittest.TestCase):
         self.path = self.root / 'policy-db'
         old = self.open(self.path)
         self.assertEqual(old.check(self.request, PEER)['decision'], 'allow')
-        nonce = SQLiteReplay(old).issue(PEER)
+        nonce = SQLiteReplay(old, initialize=True).issue(PEER)
         new_policy = policy(override={'max_requests': 1, 'history_seconds': 60, 'window_seconds': 60})
         tighten_policy(old, new_policy)
         self.settings = new_policy
@@ -77,7 +77,7 @@ class VersionedBackupTests(unittest.TestCase):
         self.assertEqual(restored._policy_epoch, generation)
         resume_frozen(restored, self.anchor)
         self.assertEqual(restored.check(self.request, PEER)['decision'], 'rate_limited')
-        self.assertTrue(SQLiteReplay(restored).consume(nonce, PEER))
+        self.assertTrue(SQLiteReplay(restored, initialize=True).consume(nonce, PEER))
         self.assertEqual(old.check(self.request, PEER)['decision'], 'storage_error')
 
     def test_stale_quarantine_requires_current_version_and_full_wait(self):
@@ -98,7 +98,7 @@ class VersionedBackupTests(unittest.TestCase):
         with patch('quarantine_backup._wait_full_quarantine', side_effect=wait):
             restore_after_quarantine(self.backup, manifest, self.target, SECRET, self.settings, key_version='v1')
         restored = self.open(self.target)
-        self.assertFalse(SQLiteReplay(restored).consume(nonce, PEER))
+        self.assertFalse(SQLiteReplay(restored, initialize=True).consume(nonce, PEER))
         self.assertEqual(restored.check(self.request, PEER)['decision'], 'allow')
         with self.assertRaises(ValueError): self.open(self.target, 'wrong')
 

@@ -14,7 +14,7 @@ from engine import Engine, PRESETS, SIGNALS, policy, load_geo
 from sqlite_engine import SQLiteEngine
 from signal_validation import synthetic_signal
 from sealed_payload import read_key
-from replay import MemoryReplay, SQLiteReplay
+from replay import MemoryReplay, SQLiteReplay, ReplayUnavailable
 from service import RequestService, parse_json, status_for
 from proxy import client_ip, trusted_networks
 from security import Reputation, Turnstile, refresh_ipsum
@@ -163,6 +163,7 @@ def main():
     parser.add_argument('--connection-deadline',type=float,default=15,help='absolute socket lifetime in seconds (max 300)')
     parser.add_argument('--preset',choices=list(PRESETS),default='basic'); parser.add_argument('--config',help='JSON policy override file'); parser.add_argument('--geo',help='JSON list of trusted CIDR timezone mappings'); parser.add_argument('--db',help='existing private SQLite database file (requires ARCHX_DEMO_SECRET of at least 32 bytes)')
     parser.add_argument('--initialize-db', action='store_true', help='explicitly create a new database; fails if the path already exists')
+    parser.add_argument('--initialize-replay', action='store_true', help='explicitly initialize or adopt replay state on an existing database; never use to repair missing state')
     parser.add_argument('--trusted-proxy',action='append',default=[],help='trusted proxy CIDR; must overwrite X-Forwarded-For with one client address')
     parser.add_argument('--sealed-private-key',help='private 32-byte hex key file; requires encrypted check requests')
     parser.add_argument('--reputation-cache',help='IPsum cache populated by refresh_reputation.py')
@@ -180,6 +181,8 @@ def main():
     secret=os.getenv('ARCHX_DEMO_SECRET','').encode() or None
     if args.initialize_db and not args.db:
         parser.error('--initialize-db requires --db')
+    if args.initialize_replay and (not args.db or not args.sealed_private_key or args.initialize_db):
+        parser.error('--initialize-replay requires an existing --db and --sealed-private-key')
     try:
         engine = (SQLiteEngine(args.db, policy(args.preset,override), secret=secret, geo=geo,
                                open_mode='create-new' if args.initialize_db else 'open-existing')
@@ -201,7 +204,12 @@ def main():
     if httpd.sealed_key:
         try: import nacl.public
         except ImportError: parser.error('Encrypted mode requires PyNaCl; see demo/requirements-secure.txt')
-    httpd.replay = (SQLiteReplay(engine) if isinstance(engine,SQLiteEngine) else MemoryReplay(engine.secret,engine.clock)) if httpd.sealed_key else None
+    try:
+        httpd.replay = (SQLiteReplay(engine, initialize=args.initialize_db or args.initialize_replay)
+                        if isinstance(engine, SQLiteEngine) else MemoryReplay(engine.secret, engine.clock)) if httpd.sealed_key else None
+    except ReplayUnavailable:
+        httpd.server_close()
+        parser.error('Replay state unavailable or mismatched; inspect and restore or migrate explicitly')
     httpd.reputation=Reputation(args.reputation_cache,args.reputation_max_age) if args.reputation_cache else None
     httpd.reputation_mode=args.reputation_mode; httpd.reputation_stale=args.reputation_stale
     if args.reputation_refresh_level:

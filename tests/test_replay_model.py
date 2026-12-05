@@ -76,7 +76,7 @@ class ReplayModelTests(unittest.TestCase):
                 path = Path(tmp) / 'state.sqlite'
                 def restart():
                     engine = SQLiteEngine(path, policy(), SECRET, open_mode='create-or-open', clock=lambda: clock[0])
-                    return SQLiteReplay(engine, ttl=5, capacity=7, per_peer=3)
+                    return SQLiteReplay(engine, ttl=5, capacity=7, per_peer=3, initialize=True)
                 disk = restart()
                 peers = ('192.0.2.1', '::ffff:192.0.2.1', '192.0.2.2', '2001:db8::1')
                 tokens = []
@@ -119,7 +119,7 @@ class ReplayModelTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             engine = SQLiteEngine(Path(tmp) / 'state.sqlite', policy(), SECRET, open_mode='create-or-open', clock=lambda: clock[0])
             stores = (MemoryReplay(SECRET, lambda: clock[0], ttl=5, capacity=3, per_peer=2),
-                      SQLiteReplay(engine, ttl=5, capacity=3, per_peer=2))
+                      SQLiteReplay(engine, ttl=5, capacity=3, per_peer=2, initialize=True))
             one, two, three, four = (f'{n:043d}' for n in range(1, 5))
             for store in stores:
                 self.assertTrue(issue(store, '192.0.2.1', one))
@@ -141,7 +141,7 @@ class ReplayModelTests(unittest.TestCase):
         clock = [1000.0]
         with tempfile.TemporaryDirectory() as tmp:
             engine = SQLiteEngine(Path(tmp) / 'state.sqlite', policy(), SECRET, open_mode='create-or-open', clock=lambda: clock[0])
-            stores = (MemoryReplay(SECRET, lambda: clock[0], ttl=5), SQLiteReplay(engine, ttl=5))
+            stores = (MemoryReplay(SECRET, lambda: clock[0], ttl=5), SQLiteReplay(engine, ttl=5, initialize=True))
             tokens = []
             for index, store in enumerate(stores):
                 token = f'{index:043d}'

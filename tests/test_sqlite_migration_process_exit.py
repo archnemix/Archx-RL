@@ -54,7 +54,7 @@ class MigrationProcessExitTests(unittest.TestCase):
                 path = Path(tmp) / 'state.sqlite'
                 initial = SQLiteEngine(path, OLD, SECRET, open_mode='create-or-open', clock=lambda: 1000)
                 self.assertEqual(initial.check(BODY, PEER)['decision'], 'allow')
-                token = SQLiteReplay(initial).issue(PEER)
+                token = SQLiteReplay(initial, initialize=True).issue(PEER)
                 before = state_rows(path)
                 ctx = multiprocessing.get_context('spawn')
                 process = ctx.Process(target=migrate_and_exit, args=(path, committed))
@@ -72,7 +72,7 @@ class MigrationProcessExitTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     SQLiteEngine(path, rejected, SECRET, open_mode='create-or-open', clock=lambda: 1000)
                 restarted = SQLiteEngine(path, allowed, SECRET, open_mode='create-or-open', clock=lambda: 1000)
-                replay = SQLiteReplay(restarted)
+                replay = SQLiteReplay(restarted, initialize=True)
                 self.assertTrue(replay.consume(token, PEER))
                 self.assertFalse(replay.consume(token, PEER))
                 self.assertEqual(restarted.check(BODY, PEER)['decision'],

@@ -82,7 +82,7 @@ def run_case(mode,state,transport,traffic,count):
         if traffic=='rate_limited' and not population:
             if engine.check(body('warm'),PEER)['decision']!='allow': raise RuntimeError('warmup failed')
         key=PrivateKey.generate() if traffic=='sealed' else None
-        replay=(MemoryReplay(SECRET,lambda:now[0]) if mode=='memory' else SQLiteReplay(engine)) if key else None
+        replay=(MemoryReplay(SECRET,lambda:now[0]) if mode=='memory' else SQLiteReplay(engine, initialize=True)) if key else None
         gate=RequestService(engine,sealed_key=bytes(key) if key else None,replay=replay)
         server=None; thread=None
         if transport=='http':

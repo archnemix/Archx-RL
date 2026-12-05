@@ -44,7 +44,7 @@ class PolicyMigrationTests(unittest.TestCase):
 
     def test_tightening_preserves_state_and_stale_workers_fail_closed(self):
         old_worker = self.open(self.old_policy)
-        replay = SQLiteReplay(self.engine)
+        replay = SQLiteReplay(self.engine, initialize=True)
         nonce = replay.issue('192.0.2.1')
         for seed in ('one', 'two'):
             self.assertEqual(self.engine.check(self.request(seed), '192.0.2.1')['decision'], 'allow')
@@ -65,7 +65,7 @@ class PolicyMigrationTests(unittest.TestCase):
 
     def test_explicit_policy_rollback_preserves_new_charges_and_consumption(self):
         peer = '192.0.2.1'
-        old_replay = SQLiteReplay(self.engine)
+        old_replay = SQLiteReplay(self.engine, initialize=True)
         nonce = old_replay.issue(peer)
         self.assertEqual(self.engine.check(self.request('one'), peer)['decision'], 'allow')
         stricter = policy(override={'max_requests': 2})
@@ -106,7 +106,7 @@ from replay import SQLiteReplay, ReplayUnavailable
 secret = b'synthetic-migration-secret-0123456789'
 engine = SQLiteEngine(sys.argv[1], policy(override={'max_requests':5}), secret,
                       clock=lambda: 1700000000.0)
-replay = SQLiteReplay(engine)
+replay = SQLiteReplay(engine, initialize=True)
 print('ready', flush=True)
 sys.stdin.readline()
 print(engine.check({'signals': {}}, '192.0.2.80')['decision'], flush=True)
@@ -198,7 +198,7 @@ except ReplayUnavailable:
                                          clock=lambda: NOW)
         original = open_version(self.old_policy)
         peer = '192.0.2.8'
-        nonce = SQLiteReplay(original).issue(peer)
+        nonce = SQLiteReplay(original, initialize=True).issue(peer)
         self.assertEqual(original.check(self.request('versioned'), peer)['decision'], 'allow')
         stricter = policy(override={'max_requests': 1})
         tighten_policy(original, stricter)
@@ -225,23 +225,23 @@ except ReplayUnavailable:
         self.assertEqual(rekeyed.check(self.request('new-key'), '192.0.2.1')['decision'], 'allow')
 
     def test_stale_replay_cannot_issue_consume_cleanup_or_initialize(self):
-        stale = SQLiteReplay(self.engine)
+        stale = SQLiteReplay(self.engine, initialize=True)
         peer = '192.0.2.9'
         nonce = stale.issue(peer)
         before = self.snapshot()
         target = policy(override={'max_requests': 1})
         tighten_policy(self.engine, target)
         for operation in (lambda: stale.issue(peer), lambda: stale.consume(nonce, peer),
-                          stale.cleanup_expired, lambda: SQLiteReplay(self.engine)):
+                          stale.cleanup_expired, lambda: SQLiteReplay(self.engine, initialize=True)):
             with self.subTest(operation=operation), self.assertRaises(ReplayUnavailable):
                 operation()
         self.assertEqual(self.snapshot(), before)
-        current = SQLiteReplay(self.open(target))
+        current = SQLiteReplay(self.open(target), initialize=True)
         self.assertTrue(current.consume(nonce, peer))
         self.assertFalse(current.consume(nonce, peer))
 
     def test_replay_waiter_checks_metadata_after_acquiring_writer_lock(self):
-        stale = SQLiteReplay(self.engine)
+        stale = SQLiteReplay(self.engine, initialize=True)
         nonce = stale.issue('192.0.2.1')
         target = policy(override={'max_requests': 1})
         waiting = threading.Event()
@@ -275,12 +275,12 @@ except ReplayUnavailable:
                 thread.join(2)
             self.assertEqual(len(errors), 1)
             self.assertIsInstance(errors[0], ReplayUnavailable)
-            self.assertTrue(SQLiteReplay(self.open(target)).consume(nonce, '192.0.2.1'))
+            self.assertTrue(SQLiteReplay(self.open(target), initialize=True).consume(nonce, '192.0.2.1'))
         finally:
             holder.close()
 
     def test_replay_secret_mutation_fails_closed(self):
-        store = SQLiteReplay(self.engine)
+        store = SQLiteReplay(self.engine, initialize=True)
         nonce = store.issue('192.0.2.1')
         before = self.snapshot()
         store.secret = b'changed-synthetic-replay-secret'
@@ -289,7 +289,7 @@ except ReplayUnavailable:
             with self.subTest(operation=operation), self.assertRaises(ReplayUnavailable):
                 operation()
         self.assertEqual(self.snapshot(), before)
-        self.assertTrue(SQLiteReplay(self.engine).consume(nonce, '192.0.2.1'))
+        self.assertTrue(SQLiteReplay(self.engine, initialize=True).consume(nonce, '192.0.2.1'))
 
     def test_rejects_semantic_changes_and_quota_weakening(self):
         invalid = [

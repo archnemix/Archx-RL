@@ -49,7 +49,7 @@ class MaintenanceRowTests(unittest.TestCase):
                 peer = '192.0.2.42'
                 request = {'signals': {'machine_id': synthetic_signal('machine_id', 'maintenance')}}
                 self.assertEqual(engine.check(request, peer)['decision'], 'allow')
-                replay = SQLiteReplay(engine)
+                replay = SQLiteReplay(engine, initialize=True)
                 replay.issue(peer)
                 with sqlite3.connect(path) as con:
                     con.execute(f'UPDATE {table} SET {column}=?', (value,))

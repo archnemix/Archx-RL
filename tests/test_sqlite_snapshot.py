@@ -29,7 +29,7 @@ class SnapshotTests(unittest.TestCase):
         self.settings = policy(override={'max_requests': 2})
         self.clock = lambda: 1700000000.0
         self.engine = SQLiteEngine(self.root / 'live.sqlite', self.settings, SECRET, open_mode='create-or-open', clock=self.clock)
-        self.replay = SQLiteReplay(self.engine)
+        self.replay = SQLiteReplay(self.engine, initialize=True)
         self.peer = '192.0.2.42'
         self.request = {'signals': {'machine_id': synthetic_signal('machine_id', 'snapshot')}}
 
@@ -56,7 +56,7 @@ class SnapshotTests(unittest.TestCase):
         with os.fdopen(fd, 'wb') as out, path.open('rb') as source:
             shutil.copyfileobj(source, out)
         inspection = SQLiteEngine(clone, self.settings, SECRET, open_mode='create-or-open', clock=self.clock)
-        inspect_replay = SQLiteReplay(inspection)
+        inspect_replay = SQLiteReplay(inspection, initialize=True)
         self.assertTrue(inspect_replay.consume(token, self.peer))
         self.assertFalse(inspect_replay.consume(token, self.peer))
         self.assertEqual(inspection.check(self.request, self.peer)['relation'], 'related')
