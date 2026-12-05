@@ -157,6 +157,10 @@ The [saved survey](.github/archx-runner/runs/linux-permissions.json) records **a
 
 The deterministic [attack-lab report](reports/attack-lab.json) records both the per-signal limits that worked and the observed full-rotation bypass and shared-IP false positive. It uses synthetic traffic only.
 
+### Optional host-owned events
+
+The experimental Python service can hand decisions to application-owned code using a [disabled-by-default event callback](Docs/Guides/Host-Events.md). Separately enabling sensitive event data gives that trusted code the validated peer IP and normalized device signals; it is not a full raw request stream and must be protected. The host can route events to its own systems, but event delivery is best-effort and does not replace the quota store. Redis hot/cold storage is not implemented.
+
 ### Optional process-local gate metrics
 
 Hosts using the experimental Python `RequestService` may opt into a `ServiceMetrics` instance and periodically call `snapshot()` from their own trusted management context:

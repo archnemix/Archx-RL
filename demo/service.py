@@ -3,12 +3,14 @@
 The host supplies an IP obtained from its own trusted transport boundary and
 must enforce every returned decision. This is not authentication or middleware.
 """
+import ipaddress
 import json
 import math
 import time
 
 from metrics import ServiceMetrics
-from engine import StateClockUnavailable
+from engine import DEFAULT_MESSAGES, StateClockUnavailable
+from signal_validation import normalize_signal
 
 from replay import ReplayUnavailable
 from sealed_payload import TransportKeyRing, unseal, unseal_v3
@@ -46,14 +48,20 @@ def status_for(result):
 
 class RequestService:
     def __init__(self, engine, *, sealed_key=None, replay=None, reputation=None,
-                 reputation_mode='observe', reputation_stale='open', turnstile=None, metrics=None):
+                 reputation_mode='observe', reputation_stale='open', turnstile=None, metrics=None,
+                 event_sink=None, event_include_raw=False):
         if reputation_mode not in ('observe', 'block') or reputation_stale not in ('open', 'closed'):
             raise ValueError('Invalid reputation policy')
         if sealed_key is not None and replay is None:
             raise ValueError('Encrypted mode requires a replay store')
         if metrics is not None and not isinstance(metrics, ServiceMetrics):
             raise ValueError('Invalid metrics collector')
+        if event_sink is not None and not callable(event_sink):
+            raise ValueError('Invalid event sink')
+        if type(event_include_raw) is not bool or (event_include_raw and event_sink is None):
+            raise ValueError('Raw event data requires an explicit event sink')
         self.metrics = metrics
+        self.event_sink, self.event_include_raw = event_sink, event_include_raw
         self.engine, self.sealed_key, self.replay = engine, sealed_key, replay
         self.reputation, self.reputation_mode, self.reputation_stale = reputation, reputation_mode, reputation_stale
         self.turnstile = turnstile
@@ -81,32 +89,45 @@ class RequestService:
             return self.failure('storage_error', 'replay_unavailable')
 
     def check(self, envelope, peer):
-        if self.metrics is None:
+        if self.metrics is None and self.event_sink is None:
             return self._check(envelope, peer)
-        # Instrumentation is best-effort and must not change or hide a gate
-        # decision or exception. Only a fixed decision category is retained.
         try:
-            started = time.perf_counter()
+            started = time.perf_counter() if self.metrics is not None else None
         except Exception:
             started = None
-        decision, reason = 'unexpected', None
+        decision, reason, relation = 'unexpected', None, None
+        raw = {} if self.event_sink is not None and self.event_include_raw else None
         try:
-            result = self._check(envelope, peer)
+            result = self._check(envelope, peer, raw)
             try:
                 if isinstance(result, dict):
-                    decision = result.get('decision')
-                    reason = result.get('reason')
+                    decision, reason, relation = result.get('decision'), result.get('reason'), result.get('relation')
             except Exception:
-                decision = 'unexpected'
+                decision, reason, relation = 'unexpected', None, None
             return result
         finally:
-            try:
-                seconds = time.perf_counter() - started if started is not None else None
-                self.metrics.observe(decision, seconds, reason)
-            except Exception:
-                pass
+            if self.metrics is not None:
+                try:
+                    seconds = time.perf_counter() - started if started is not None else None
+                    self.metrics.observe(decision, seconds, reason)
+                except Exception:
+                    pass
+            if self.event_sink is not None:
+                try:
+                    # Fixed categories only: never export free-form result fields,
+                    # messages, tokens, nonces, account names or request bodies.
+                    decisions = ('allow', 'invalid', 'challenge', 'rate_limited', 'capacity_exceeded', 'storage_error')
+                    relations = ('new', 'related', 'below_threshold', 'inconclusive')
+                    event = {'schema': 1, 'decision': decision if type(decision) is str and decision in decisions else 'unexpected',
+                             'reason': reason if type(reason) is str and reason in DEFAULT_MESSAGES else None,
+                             'relation': relation if type(relation) is str and relation in relations else None}
+                    if raw:
+                        event['raw'] = raw
+                    self.event_sink(event)
+                except Exception:
+                    pass  # Best effort, never alter the gate outcome or leak error text.
 
-    def _check(self, envelope, peer):
+    def _check(self, envelope, peer, event_raw=None):
         # Precharge once before expensive decryption or Siteverify. Device buckets
         # are charged only after reputation and Turnstile verification succeed.
         limited = self.engine.reject_malformed(peer)
@@ -133,6 +154,17 @@ class RequestService:
                 body = dict(envelope)
             token = body.pop('turnstile_token', None) if self.turnstile else None
             _, _, missing, zone, clock_status = self.engine.prepare(body, peer)
+            if event_raw is not None:
+                # prepare() has already validated all values. Make independent,
+                # normalized copies; no request object is passed to the sink.
+                try:
+                    ip = ipaddress.ip_address(peer)
+                    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+                        ip = ip.ipv4_mapped
+                    values = {name: normalize_signal(name, value) for name, value in body['signals'].items()}
+                    event_raw.update({'peer_ip': str(ip), 'signals': values})
+                except Exception:
+                    pass  # Event capture cannot influence the gate.
             failure = self.engine.decision_before_matching(missing, zone, clock_status)
             if failure:
                 return failure
