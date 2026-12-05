@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'demo'))
 sys.path.insert(0, str(ROOT / 'examples/python'))
 from engine import policy
+from frequency_worker import FrequencyWorker
 from gated_wsgi import create_application, QuietHandler
 from redis_frequency import RedisFrequencyIndex
 from service import RequestService
@@ -126,11 +127,16 @@ class RedisTests(unittest.TestCase):
         settings = policy(override={'max_requests': 2})
         def new_gate(mode):
             engine = SQLiteEngine(db, settings, b'synthetic-persistent-secret-32-bytes', open_mode=mode)
-            # Only this test uses a fixed synthetic authenticated host principal.
-            return RequestService(engine, event_sink=lambda event: index.record('synthetic-host-principal'))
-        def exercise(gate, count):
+            return RequestService(engine)
+        def exercise(gate, worker, count):
             app = create_application(gate)
-            server = make_server('127.0.0.1', 0, app, handler_class=QuietHandler)
+            def host(environ, start_response):
+                response = app(environ, start_response)
+                # Fixed synthetic host context for this fixture only; real hosts
+                # must authenticate the principal independently of user inputs.
+                worker.offer('synthetic-host-principal')
+                return response
+            server = make_server('127.0.0.1', 0, host, handler_class=QuietHandler)
             thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
             self.addCleanup(thread.join)
             self.addCleanup(server.server_close)
@@ -145,10 +151,20 @@ class RedisTests(unittest.TestCase):
                 finally: conn.close()
             return results
         gate = new_gate('create-new')
-        self.assertEqual(exercise(gate, 2), [200, 200])
+        worker = FrequencyWorker(index, max_pending=10)
+        worker.start()
+        self.addCleanup(lambda: worker.close(3))
+        self.assertEqual(exercise(gate, worker, 2), [200, 200])
+        self.assertTrue(worker.close(3))
+        self.assertEqual(worker.snapshot()['delivered'], 2)
         self.assertEqual(index.frequent(), [index.token('synthetic-host-principal')])
-        self.stop_redis()  # The event sink fails, but cannot change the quota decision.
-        self.assertEqual(exercise(new_gate('open-existing'), 1), [429])
+        self.stop_redis()  # The worker fails, but cannot change the quota decision.
+        offline_worker = FrequencyWorker(index, max_pending=10)
+        offline_worker.start()
+        self.addCleanup(lambda: offline_worker.close(3))
+        self.assertEqual(exercise(new_gate('open-existing'), offline_worker, 1), [429])
+        self.assertTrue(offline_worker.close(3))
+        self.assertEqual(offline_worker.snapshot()['failed'], 1)
         self.assertTrue(db.is_file())
 
 

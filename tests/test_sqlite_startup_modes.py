@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import io
 import multiprocessing
 import os
+import sqlite3
 from pathlib import Path
 import sys
 import tempfile
@@ -15,6 +16,7 @@ sys.path.insert(0, str(ROOT / 'demo'))
 import server
 from engine import policy
 from sqlite_engine import SQLiteEngine
+from replay import SQLiteReplay, ReplayUnavailable
 from versioned_key_rotation import VersionedSQLiteEngine
 from signal_validation import synthetic_signal
 
@@ -95,6 +97,83 @@ class StartupModesTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             SQLiteEngine(self.path, self.settings, SECRET, clock=lambda: 1000)
         self.assertFalse(self.path.exists())
+
+    def test_running_engine_rejects_replaced_database_with_matching_metadata(self):
+        engine = SQLiteEngine(self.path, self.settings, SECRET, open_mode='create-new', clock=lambda: 1000)
+        self.assertEqual(engine.check(REQUEST, '192.0.2.1')['decision'], 'allow')
+        replacement = self.path.with_name('replacement.sqlite')
+        SQLiteEngine(replacement, self.settings, SECRET, open_mode='create-new', clock=lambda: 1000)
+        os.replace(replacement, self.path)
+        self.assertEqual(engine.check(REQUEST, '192.0.2.1')['decision'], 'storage_error')
+        self.assertEqual(engine.reject_malformed('192.0.2.1')['decision'], 'storage_error')
+        # A fresh process has no independent freshness anchor: this deliberately
+        # demonstrates that runtime identity checking does not solve rollback.
+        reopened = SQLiteEngine(self.path, self.settings, SECRET, clock=lambda: 1000)
+        self.assertEqual(reopened.check(REQUEST, '192.0.2.1')['decision'], 'allow')
+
+    def test_replay_rejects_replaced_database(self):
+        engine = SQLiteEngine(self.path, self.settings, SECRET, open_mode='create-new', clock=lambda: 1000)
+        replay = SQLiteReplay(engine)
+        token = replay.issue('192.0.2.1')
+        replacement = self.path.with_name('replacement.sqlite')
+        fresh = SQLiteEngine(replacement, self.settings, SECRET, open_mode='create-new', clock=lambda: 1000)
+        SQLiteReplay(fresh)
+        os.replace(replacement, self.path)
+        with self.assertRaises(ReplayUnavailable): replay.consume(token, '192.0.2.1')
+        with self.assertRaises(ReplayUnavailable): replay.issue('192.0.2.1')
+        with self.assertRaises(ReplayUnavailable): replay.cleanup_expired()
+
+    def test_running_engine_rejects_missing_and_symlinked_path(self):
+        engine = SQLiteEngine(self.path, self.settings, SECRET, open_mode='create-new')
+        backup = self.path.with_name('original.sqlite')
+        self.path.rename(backup)
+        self.assertEqual(engine.check(REQUEST, '192.0.2.1')['decision'], 'storage_error')
+        self.path.symlink_to(backup.name)
+        self.assertEqual(engine.reject_malformed('192.0.2.1')['decision'], 'storage_error')
+        self.assertTrue(self.path.is_symlink())
+
+    def test_running_engine_rejects_changed_permissions_and_fifo(self):
+        engine = SQLiteEngine(self.path, self.settings, SECRET, open_mode='create-new')
+        self.path.chmod(0o644)
+        self.assertEqual(engine.check(REQUEST, '192.0.2.1')['decision'], 'storage_error')
+        self.path.chmod(0o600)
+        self.assertEqual(engine.check(REQUEST, '192.0.2.1')['decision'], 'allow')
+        self.path.unlink()
+        os.mkfifo(self.path, 0o600)
+        self.assertEqual(engine.reject_malformed('192.0.2.1')['decision'], 'storage_error')
+
+    def test_replacement_after_connection_is_rejected_under_writer_lock(self):
+        engine = SQLiteEngine(self.path, self.settings, SECRET, open_mode='create-new')
+        replacement = self.path.with_name('replacement.sqlite')
+        SQLiteEngine(replacement, self.settings, SECRET, open_mode='create-new')
+        con = engine.connect()
+        try:
+            os.replace(replacement, self.path)
+            with self.assertRaises(sqlite3.DatabaseError):
+                engine._begin_writer(con)
+            con.rollback()
+        finally:
+            con.close()
+        reopened = SQLiteEngine(self.path, self.settings, SECRET)
+        self.assertEqual(reopened.check(REQUEST, '192.0.2.1')['decision'], 'allow')
+
+    def test_replacement_between_check_and_connect_closes_connection(self):
+        engine = SQLiteEngine(self.path, self.settings, SECRET, open_mode='create-new')
+        replacement = self.path.with_name('replacement.sqlite')
+        SQLiteEngine(replacement, self.settings, SECRET, open_mode='create-new')
+        real_connect = sqlite3.connect
+        opened = []
+        def swap_and_open(*args, **kwargs):
+            os.replace(replacement, self.path)
+            con = real_connect(*args, **kwargs)
+            opened.append(con)
+            return con
+        with patch('sqlite_engine.sqlite3.connect', side_effect=swap_and_open):
+            with self.assertRaises(sqlite3.DatabaseError):
+                engine.connect()
+        self.assertEqual(len(opened), 1)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            opened[0].execute('SELECT 1')
 
     def test_simultaneous_create_new_only_one_succeeds(self):
         def create():

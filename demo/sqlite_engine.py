@@ -110,13 +110,33 @@ class SQLiteEngine(Engine):
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o077:
                 raise ValueError('Database must be a private regular file owned by the service user')
+            self._database_identity = (st.st_dev, st.st_ino)
         finally:
             os.close(fd)
         self._initialize(created)
 
+    def _check_database_identity(self):
+        # The operator must still control the directory and its ancestors.
+        # These checks catch ordinary pathname replacement during this engine's
+        # lifetime, not same-UID races, inode reuse, in-place rollback or a
+        # stale replacement already present before startup.
+        try:
+            fd = os.open(self.db_path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                st = os.fstat(fd)
+                if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o077 or
+                        (st.st_dev, st.st_ino) != self._database_identity):
+                    raise sqlite3.DatabaseError('Persistent database identity changed')
+            finally:
+                os.close(fd)
+        except OSError:
+            raise sqlite3.DatabaseError('Persistent database unavailable') from None
+
     def connect(self):
+        self._check_database_identity()
         con = sqlite3.connect(Path(self.db_path).as_uri() + '?mode=rw', uri=True, timeout=5, isolation_level=None)
         try:
+            self._check_database_identity()
             con.execute('PRAGMA foreign_keys=ON')
             con.execute('PRAGMA secure_delete=ON')
             con.execute('PRAGMA busy_timeout=5000')
@@ -176,6 +196,9 @@ class SQLiteEngine(Engine):
         # This detects metadata changes, not arbitrary file replacement or a
         # worker running an older version without this check.
         try:
+            # The connection may have waited on another writer since opening.
+            # Recheck after acquiring the lock before mutating persistent state.
+            self._check_database_identity()
             if (self._current_persistent_checks() != self._persistent_checks or
                     not metadata_matches(con, self._persistent_checks) or
                     policy_epoch(con) != self._policy_epoch):
