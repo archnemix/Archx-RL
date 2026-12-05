@@ -75,7 +75,7 @@ class ReplayModelTests(unittest.TestCase):
                 memory = MemoryReplay(SECRET, lambda: clock[0], ttl=5, capacity=7, per_peer=3)
                 path = Path(tmp) / 'state.sqlite'
                 def restart():
-                    engine = SQLiteEngine(path, policy(), SECRET, clock=lambda: clock[0])
+                    engine = SQLiteEngine(path, policy(), SECRET, open_mode='create-or-open', clock=lambda: clock[0])
                     return SQLiteReplay(engine, ttl=5, capacity=7, per_peer=3)
                 disk = restart()
                 peers = ('192.0.2.1', '::ffff:192.0.2.1', '192.0.2.2', '2001:db8::1')
@@ -117,7 +117,7 @@ class ReplayModelTests(unittest.TestCase):
     def test_collision_peer_limit_capacity_and_exact_expiry(self):
         clock = [1000.0]
         with tempfile.TemporaryDirectory() as tmp:
-            engine = SQLiteEngine(Path(tmp) / 'state.sqlite', policy(), SECRET, clock=lambda: clock[0])
+            engine = SQLiteEngine(Path(tmp) / 'state.sqlite', policy(), SECRET, open_mode='create-or-open', clock=lambda: clock[0])
             stores = (MemoryReplay(SECRET, lambda: clock[0], ttl=5, capacity=3, per_peer=2),
                       SQLiteReplay(engine, ttl=5, capacity=3, per_peer=2))
             one, two, three, four = (f'{n:043d}' for n in range(1, 5))
@@ -140,7 +140,7 @@ class ReplayModelTests(unittest.TestCase):
     def test_clock_failure_preserves_pending_challenge(self):
         clock = [1000.0]
         with tempfile.TemporaryDirectory() as tmp:
-            engine = SQLiteEngine(Path(tmp) / 'state.sqlite', policy(), SECRET, clock=lambda: clock[0])
+            engine = SQLiteEngine(Path(tmp) / 'state.sqlite', policy(), SECRET, open_mode='create-or-open', clock=lambda: clock[0])
             stores = (MemoryReplay(SECRET, lambda: clock[0], ttl=5), SQLiteReplay(engine, ttl=5))
             tokens = []
             for index, store in enumerate(stores):

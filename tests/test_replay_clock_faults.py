@@ -20,7 +20,7 @@ class ReplayClockFaultTests(unittest.TestCase):
         for mode in ('memory', 'sqlite'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 now = [1000.0]
-                engine = SQLiteEngine(str(Path(tmp) / 'state.sqlite'), policy(), SECRET, clock=lambda: now[0])
+                engine = SQLiteEngine(str(Path(tmp) / 'state.sqlite'), policy(), SECRET, open_mode='create-or-open', clock=lambda: now[0])
                 store = (MemoryReplay(SECRET, lambda: now[0], ttl=10) if mode == 'memory'
                          else SQLiteReplay(engine, ttl=10))
                 token = store.issue(PEER)
@@ -74,7 +74,7 @@ class ReplayClockFaultTests(unittest.TestCase):
                 def clock():
                     if state['fail']: raise RuntimeError('sensitive clock detail')
                     return 1000.0
-                engine = SQLiteEngine(str(Path(tmp) / 'state.sqlite'), policy(), SECRET, clock=clock)
+                engine = SQLiteEngine(str(Path(tmp) / 'state.sqlite'), policy(), SECRET, open_mode='create-or-open', clock=clock)
                 store = MemoryReplay(SECRET, clock) if mode == 'memory' else SQLiteReplay(engine)
                 token = store.issue(PEER)
                 state['fail'] = True

@@ -112,7 +112,7 @@ class ModelTests(unittest.TestCase):
         clock = [1000.0]
         with tempfile.TemporaryDirectory() as tmp:
             engines = [Engine(settings, SECRET, clock=lambda: clock[0], max_entries=2),
-                       SQLiteEngine(Path(tmp) / 'state.sqlite', settings, SECRET,
+                       SQLiteEngine(Path(tmp) / 'state.sqlite', settings, SECRET, open_mode='create-or-open',
                                     clock=lambda: clock[0], max_entries=2)]
             a = {'signals': {'machine_id': synthetic_signal('machine_id', 'a')}}
             b = {'signals': {'machine_id': synthetic_signal('machine_id', 'b')}}
@@ -130,7 +130,7 @@ class ModelTests(unittest.TestCase):
         clock = [1000.0]
         with tempfile.TemporaryDirectory() as tmp:
             engines = [Engine(settings, SECRET, clock=lambda: clock[0]),
-                       SQLiteEngine(Path(tmp) / 'state.sqlite', settings, SECRET, clock=lambda: clock[0])]
+                       SQLiteEngine(Path(tmp) / 'state.sqlite', settings, SECRET, open_mode='create-or-open', clock=lambda: clock[0])]
             raw = {'signals': {'machine_id': synthetic_signal('machine_id', 'retry')}}
             for e in engines: self.assertEqual(e.check(raw, '192.0.2.1')['decision'], 'allow')
             clock[0] += 3
@@ -154,7 +154,7 @@ class ModelTests(unittest.TestCase):
                 memory = Engine(settings, SECRET, clock=lambda: now[0], max_entries=capacity)
                 path = Path(tmp) / 'state.sqlite'
                 def persistent():
-                    return SQLiteEngine(path, settings, SECRET, clock=lambda: now[0], max_entries=capacity)
+                    return SQLiteEngine(path, settings, SECRET, open_mode='create-or-open', clock=lambda: now[0], max_entries=capacity)
                 disk = persistent()
                 peers = ['192.0.2.1', '192.0.2.2', '192.0.2.3', '::ffff:192.0.2.1', '2001:db8::1']
                 devices = [synthetic_signal('machine_id', str(i)) for i in range(5)]

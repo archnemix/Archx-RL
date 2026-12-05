@@ -1,0 +1,30 @@
+# Local synthetic Redis integration, not a distributed or production certification.
+name: Optional Redis frequency integration
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: redis-frequency-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  redis:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install local synthetic test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y redis-server
+          python3 -m venv "$RUNNER_TEMP/archx-redis-venv"
+          "$RUNNER_TEMP/archx-redis-venv/bin/pip" install -r tests/requirements-redis.txt
+      - name: Test HTTP, SQLite and real disposable Redis
+        env:
+          ARCHX_REQUIRE_REDIS_TESTS: '1'
+        run: |
+          redis-server --version
+          "$RUNNER_TEMP/archx-redis-venv/bin/python" tests/test_redis_frequency.py

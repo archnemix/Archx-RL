@@ -47,7 +47,7 @@ class WindowCleanupTests(unittest.TestCase):
                     if mode == 'memory':
                         e = Engine(p, secret=SECRET, clock=lambda:now, max_entries=200)
                     else:
-                        e = SQLiteEngine(Path(tmp)/'state.sqlite', p, SECRET, clock=lambda:now, max_entries=200)
+                        e = SQLiteEngine(Path(tmp)/'state.sqlite', p, SECRET, open_mode='create-or-open', clock=lambda:now, max_entries=200)
                     peer = e.ip_key(PEER)
                     victim = e.token('machine_id', BODY['signals']['machine_id'])
                     keys = [victim] + ['synthetic-expired-'+str(i) for i in range(149)]
@@ -84,7 +84,7 @@ class WindowCleanupTests(unittest.TestCase):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 now = 1000.0
                 p = policy(override={'window_seconds':60, 'max_requests':1000})
-                e = Engine(p, secret=SECRET, clock=lambda:now, max_entries=200) if mode == 'memory' else SQLiteEngine(Path(tmp)/'state.sqlite', p, SECRET, clock=lambda:now, max_entries=200)
+                e = Engine(p, secret=SECRET, clock=lambda:now, max_entries=200) if mode == 'memory' else SQLiteEngine(Path(tmp)/'state.sqlite', p, SECRET, open_mode='create-or-open', clock=lambda:now, max_entries=200)
                 target = e.token('machine_id', BODY['signals']['machine_id'])
                 if mode == 'memory':
                     for i in range(150):

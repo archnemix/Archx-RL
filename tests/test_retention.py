@@ -23,7 +23,7 @@ class RetentionTests(unittest.TestCase):
         for mode in ('memory','sqlite'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 now=[1000]
-                e=Engine(policy(),secret=SECRET,clock=lambda:now[0]) if mode=='memory' else SQLiteEngine(Path(tmp)/'state.sqlite',policy(),SECRET,clock=lambda:now[0])
+                e=Engine(policy(),secret=SECRET,clock=lambda:now[0]) if mode=='memory' else SQLiteEngine(Path(tmp)/'state.sqlite',policy(),SECRET, open_mode='create-or-open',clock=lambda:now[0])
                 replay=MemoryReplay(SECRET,lambda:now[0],capacity=200,per_peer=200) if mode=='memory' else SQLiteReplay(e,capacity=200,per_peer=200)
                 old=[replay.issue('192.0.2.1') for _ in range(130)]
                 now[0]=1030; live=replay.issue('192.0.2.1'); now[0]=1120
@@ -62,7 +62,7 @@ class RetentionTests(unittest.TestCase):
 
     def test_legacy_drop_is_explicit_atomic_and_does_not_touch_core(self):
         with tempfile.TemporaryDirectory() as tmp:
-            e=SQLiteEngine(Path(tmp)/'state.sqlite',policy(),SECRET,clock=lambda:1000)
+            e=SQLiteEngine(Path(tmp)/'state.sqlite',policy(),SECRET, open_mode='create-or-open',clock=lambda:1000)
             with sqlite3.connect(e.db_path) as con:
                 for sql in LEGACY_TABLES.values(): con.execute(sql)
                 con.execute("INSERT INTO meta(name,value) VALUES('trial_policy_v1','synthetic')")
@@ -100,7 +100,7 @@ class RetentionTests(unittest.TestCase):
 
     def test_wal_passive_checkpoint_respects_pinned_reader(self):
         with tempfile.TemporaryDirectory() as tmp:
-            e=SQLiteEngine(Path(tmp)/'state.sqlite',policy(),SECRET)
+            e=SQLiteEngine(Path(tmp)/'state.sqlite',policy(),SECRET, open_mode='create-or-open')
             reader=sqlite3.connect(e.db_path,isolation_level=None)
             try:
                 reader.execute('BEGIN'); reader.execute('SELECT count(*) FROM windows').fetchone()
@@ -115,7 +115,7 @@ class RetentionTests(unittest.TestCase):
 
     def test_scheduled_plan_and_failure_are_visible_without_request_traffic(self):
         with tempfile.TemporaryDirectory() as tmp:
-            now=[1000]; e=SQLiteEngine(Path(tmp)/'state.sqlite',policy(),SECRET,clock=lambda:now[0])
+            now=[1000]; e=SQLiteEngine(Path(tmp)/'state.sqlite',policy(),SECRET, open_mode='create-or-open',clock=lambda:now[0])
             replay=SQLiteReplay(e); nonce=replay.issue('192.0.2.1'); now[0]=1120
             backups=Path(tmp)/'backups'; backups.mkdir(mode=0o700)
             old=backups/'archx-backup-20260101T000000Z.sqlite'; old.write_text('synthetic'); os.chmod(old,0o600); os.utime(old,(1,1))

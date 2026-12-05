@@ -29,7 +29,7 @@ class VersionedRotationTests(unittest.TestCase):
         self.request = {'signals': {'machine_id': synthetic_signal('machine_id', 'versioned')}}
 
     def open(self, version, key):
-        return VersionedSQLiteEngine(self.path, self.settings, key, key_version=version, clock=lambda:self.now[0])
+        return VersionedSQLiteEngine(self.path, self.settings, key, open_mode='create-or-open', key_version=version, clock=lambda:self.now[0])
 
     def snapshot(self):
         with sqlite3.connect(self.path) as con:
@@ -41,7 +41,7 @@ class VersionedRotationTests(unittest.TestCase):
         SQLiteReplay(engine).cleanup_expired()
 
     def test_adopt_live_state_rotate_after_expiry_and_rollback_without_orphaning(self):
-        original = SQLiteEngine(self.path, self.settings, OLD, clock=lambda:self.now[0])
+        original = SQLiteEngine(self.path, self.settings, OLD, open_mode='create-or-open', clock=lambda:self.now[0])
         replay = SQLiteReplay(original)
         token = replay.issue(PEER)
         self.assertEqual(original.check(self.request, PEER)['decision'], 'allow')
@@ -51,7 +51,7 @@ class VersionedRotationTests(unittest.TestCase):
         with self.assertRaises(ReplayUnavailable): replay.issue(PEER)
         old = self.open('old-1', OLD)
         with self.assertRaises(ValueError):
-            SQLiteEngine(self.path, self.settings, OLD, clock=lambda:self.now[0])
+            SQLiteEngine(self.path, self.settings, OLD, open_mode='create-or-open', clock=lambda:self.now[0])
         self.assertEqual(rows, self.snapshot())
         with self.assertRaises(ValueError): self.open('wrong', OLD)
         with self.assertRaises(ValueError): self.open('old-1', NEW)
@@ -77,7 +77,7 @@ class VersionedRotationTests(unittest.TestCase):
         self.assertEqual(self.open('old-1', OLD).check(self.request, PEER)['decision'], 'allow')
 
     def test_generation_failure_rolls_back_adoption_and_rotation(self):
-        original = SQLiteEngine(self.path, self.settings, OLD, clock=lambda:self.now[0])
+        original = SQLiteEngine(self.path, self.settings, OLD, open_mode='create-or-open', clock=lambda:self.now[0])
         with patch('policy_migration.secrets.token_hex', side_effect=OSError('entropy failure')):
             with self.assertRaises(OSError): adopt_version(original, 'old-1')
         self.assertEqual(original._policy_epoch, None)
@@ -142,7 +142,7 @@ class VersionedRotationTests(unittest.TestCase):
             held.close()
 
     def test_unknown_objects_and_version_update_failure_leave_state_unchanged(self):
-        original = SQLiteEngine(self.path, self.settings, OLD, clock=lambda:self.now[0])
+        original = SQLiteEngine(self.path, self.settings, OLD, open_mode='create-or-open', clock=lambda:self.now[0])
         with original.connect() as con: con.execute('CREATE TABLE extra(value)')
         with self.assertRaises(ValueError): adopt_version(original, 'old-1')
         with original.connect() as con: con.execute('DROP TABLE extra')

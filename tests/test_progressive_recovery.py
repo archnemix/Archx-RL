@@ -44,7 +44,7 @@ class ProgressiveRecoveryTests(unittest.TestCase):
             for through_service in (False,True):
                 with self.subTest(mode=mode,through_service=through_service), tempfile.TemporaryDirectory() as tmp:
                     p=policy(override={'max_requests':5,'ip_max_requests':4,'device_max_requests':2,'ip_challenge_after':2})
-                    e=Engine(p,secret=SECRET,clock=lambda:1000) if mode=='memory' else SQLiteEngine(Path(tmp)/'state.sqlite',p,SECRET,clock=lambda:1000)
+                    e=Engine(p,secret=SECRET,clock=lambda:1000) if mode=='memory' else SQLiteEngine(Path(tmp)/'state.sqlite',p,SECRET, open_mode='create-or-open',clock=lambda:1000)
                     gate=RequestService(e) if through_service else e
                     self.assertEqual(gate.check(body('a'),'192.0.2.1')['decision'],'allow')
                     self.assertEqual(gate.check(body('b'),'192.0.2.1')['decision'],'allow')
@@ -76,13 +76,13 @@ class ProgressiveRecoveryTests(unittest.TestCase):
             with self.assertRaises(ValueError): policy(override={'max_requests':4,'ip_challenge_after':bad})
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'state.sqlite'; p=policy(override={'ip_max_requests':4,'ip_challenge_after':2})
-            e=SQLiteEngine(path,p,SECRET,clock=lambda:1000)
+            e=SQLiteEngine(path,p,SECRET, open_mode='create-or-open',clock=lambda:1000)
             e.check(body('a'),'192.0.2.1')
             with patch.object(e,'connect',side_effect=sqlite3.OperationalError('synthetic private fault')):
                 with self.assertRaises(sqlite3.OperationalError): e.reset_ip_window('192.0.2.1')
             self.assertTrue(e.reset_ip_window('192.0.2.1'))
             changed=policy(override={'ip_max_requests':4,'ip_challenge_after':3})
-            with self.assertRaisesRegex(ValueError,'policy'): SQLiteEngine(path,changed,SECRET)
+            with self.assertRaisesRegex(ValueError,'policy'): SQLiteEngine(path,changed,SECRET, open_mode='create-or-open')
 
     def test_host_recovery_is_disabled_by_default_and_requires_all_hooks(self):
         e=Engine(policy(),secret=SECRET); gate=RequestService(e)
@@ -115,7 +115,7 @@ class ProgressiveRecoveryTests(unittest.TestCase):
     def test_host_recovery_denies_failed_auth_approval_audit_and_storage(self):
         for mode in ('memory','sqlite'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
-                e=Engine(policy(override={'max_requests':1}),secret=SECRET) if mode=='memory' else SQLiteEngine(Path(tmp)/'state.sqlite',policy(override={'max_requests':1}),SECRET)
+                e=Engine(policy(override={'max_requests':1}),secret=SECRET) if mode=='memory' else SQLiteEngine(Path(tmp)/'state.sqlite',policy(override={'max_requests':1}),SECRET, open_mode='create-or-open')
                 gate=RequestService(e); actions=[]; audit=[]; control={'auth':False,'approval':False,'audit':True}
                 app=create_application(gate,lambda:actions.append('operation') or {'ok':True},
                     resolve_principal=lambda env:'trusted-principal',authorize=lambda p,o:control['auth'],

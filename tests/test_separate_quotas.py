@@ -31,7 +31,7 @@ class QuotaTests(unittest.TestCase):
         for mode in ('memory','sqlite'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 p=policy(override={'max_requests':5,'ip_max_requests':3,'device_max_requests':2})
-                e=Engine(p,secret=SECRET,clock=lambda:1000) if mode=='memory' else SQLiteEngine(Path(tmp)/'state.sqlite',p,SECRET,clock=lambda:1000)
+                e=Engine(p,secret=SECRET,clock=lambda:1000) if mode=='memory' else SQLiteEngine(Path(tmp)/'state.sqlite',p,SECRET, open_mode='create-or-open',clock=lambda:1000)
                 svc=RequestService(e)
                 # Repeated device behind different IPs hits device threshold.
                 self.assertEqual(svc.check(body('same'),'192.0.2.1')['decision'],'allow')
@@ -57,13 +57,13 @@ class QuotaTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'state.sqlite'
             original=policy(override={'max_requests':5,'ip_max_requests':3,'device_max_requests':2})
-            e=SQLiteEngine(path,original,SECRET,clock=lambda:1000)
+            e=SQLiteEngine(path,original,SECRET, open_mode='create-or-open',clock=lambda:1000)
             self.assertEqual(e.check(body('same'),'192.0.2.1')['decision'],'allow')
-            again=SQLiteEngine(path,original,SECRET,clock=lambda:1000)
+            again=SQLiteEngine(path,original,SECRET, open_mode='create-or-open',clock=lambda:1000)
             self.assertEqual(again.check(body('same'),'192.0.2.1')['decision'],'allow')
             self.assertEqual(again.check(body('same'),'192.0.2.1')['decision'],'rate_limited')
             changed=policy(override={'max_requests':5,'ip_max_requests':4,'device_max_requests':2})
-            with self.assertRaisesRegex(ValueError,'policy'): SQLiteEngine(path,changed,SECRET)
+            with self.assertRaisesRegex(ValueError,'policy'): SQLiteEngine(path,changed,SECRET, open_mode='create-or-open')
 
 
 if __name__=='__main__': unittest.main(verbosity=2)

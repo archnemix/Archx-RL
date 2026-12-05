@@ -19,7 +19,7 @@ def run(mode):
     with tempfile.TemporaryDirectory(prefix='archx-synthetic-nat-') as tmp:
         for ip_limit in (5,15,30):
             p=policy(override={'max_requests':5,'ip_max_requests':ip_limit,'device_max_requests':1})
-            e=Engine(p,secret=SECRET,clock=lambda:1000) if mode=='memory' else SQLiteEngine(Path(tmp)/('state-'+str(ip_limit)+'.sqlite'),p,SECRET,clock=lambda:1000)
+            e=Engine(p,secret=SECRET,clock=lambda:1000) if mode=='memory' else SQLiteEngine(Path(tmp)/('state-'+str(ip_limit)+'.sqlite'),p,SECRET, open_mode='create-or-open',clock=lambda:1000)
             decisions=[]
             for i in range(30):
                 data={'signals':{'machine_id':synthetic_signal('machine_id','synthetic-'+str(i))}}

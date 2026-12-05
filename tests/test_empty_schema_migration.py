@@ -61,21 +61,21 @@ class EmptySchemaMigrationTests(unittest.TestCase):
         result = old_open()
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
         migrate_empty_schema(self.path, SECRET, SETTINGS, source=2, target=3)
-        SQLiteEngine(self.path, SETTINGS, SECRET)
+        SQLiteEngine(self.path, SETTINGS, SECRET, open_mode='create-or-open')
         self.assertNotEqual(old_open().returncode, 0)
         migrate_empty_schema(self.path, SECRET, SETTINGS, source=3, target=2)
         result = old_open()
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
 
     def test_upgrade_restart_refuse_rollback_with_state_then_empty_rollback(self):
-        with self.assertRaises(ValueError): SQLiteEngine(self.path, SETTINGS, SECRET)
+        with self.assertRaises(ValueError): SQLiteEngine(self.path, SETTINGS, SECRET, open_mode='create-or-open')
         original = self.metadata()
         migrate_empty_schema(self.path, SECRET, SETTINGS, source=2, target=3)
         upgraded = self.metadata()
         first_epoch = upgraded.pop(POLICY_EPOCH_MARKER)
         self.assertEqual(len(first_epoch), 64)
         self.assertEqual(upgraded, persistent_checks(SECRET, SETTINGS))
-        engine = SQLiteEngine(self.path, SETTINGS, SECRET, clock=lambda: 1000)
+        engine = SQLiteEngine(self.path, SETTINGS, SECRET, open_mode='create-or-open', clock=lambda: 1000)
         self.assertIsNone(engine.reject_malformed('192.0.2.1'))
         with self.assertRaises(ValueError):
             migrate_empty_schema(self.path, SECRET, SETTINGS, source=3, target=2)
@@ -84,10 +84,10 @@ class EmptySchemaMigrationTests(unittest.TestCase):
         downgraded = self.metadata()
         self.assertNotEqual(first_epoch, downgraded.pop(POLICY_EPOCH_MARKER))
         self.assertEqual(downgraded, original)
-        with self.assertRaises(ValueError): SQLiteEngine(self.path, SETTINGS, SECRET)
+        with self.assertRaises(ValueError): SQLiteEngine(self.path, SETTINGS, SECRET, open_mode='create-or-open')
         migrate_empty_schema(self.path, SECRET, SETTINGS, source=2, target=3)
         self.assertEqual(engine.reject_malformed('192.0.2.2')['decision'], 'storage_error')
-        self.assertIsNone(SQLiteEngine(self.path, SETTINGS, SECRET).reject_malformed('192.0.2.2'))
+        self.assertIsNone(SQLiteEngine(self.path, SETTINGS, SECRET, open_mode='create-or-open').reject_malformed('192.0.2.2'))
 
     def test_active_and_expired_rows_are_refused_without_mutation(self):
         for table, values in (
@@ -150,7 +150,7 @@ class EmptySchemaMigrationTests(unittest.TestCase):
         with sqlite3.connect(self.path) as con: con.execute('DELETE FROM signals')
         migrate_empty_schema(self.path, SECRET, SETTINGS, source=2, target=3)
         from replay import SQLiteReplay
-        SQLiteReplay(SQLiteEngine(self.path, SETTINGS, SECRET))
+        SQLiteReplay(SQLiteEngine(self.path, SETTINGS, SECRET, open_mode='create-or-open'))
         with self.assertRaises(ValueError): migrate_empty_schema(self.path, SECRET, SETTINGS, source=3, target=2)
         self.assertEqual(self.metadata()['schema'], '3')
 

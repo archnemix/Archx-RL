@@ -62,6 +62,8 @@ python3 tests/test_progressive_recovery.py
 python3 tests/test_stability_evaluation.py
 python3 tests/test_observation_index.py
 python3 tests/test_metrics.py
+python3 tests/test_service_events.py
+python3 tests/test_redis_frequency.py
 python3 tests/test_gate_benchmark.py
 python3 tests/test_traffic_matrix.py
 python3 tests/test_expiry_benchmark.py
@@ -71,6 +73,7 @@ python3 tests/test_retention.py
 python3 tests/test_contention_benchmark.py
 python3 tests/test_boundaries.py
 python3 tests/test_sqlite_engine.py
+python3 tests/test_sqlite_startup_modes.py
 python3 tests/test_sqlite_process_exit.py
 python3 tests/test_limiter_model.py
 python3 tests/test_sqlite_policy_migration.py

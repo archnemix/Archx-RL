@@ -21,7 +21,7 @@ class ReplayRngFaultTests(unittest.TestCase):
     def test_collision_cannot_overwrite_pending_nonce(self):
         for mode in ('memory', 'sqlite'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
-                engine = SQLiteEngine(Path(tmp) / 'state.sqlite', policy(), SECRET, clock=lambda: 1000)
+                engine = SQLiteEngine(Path(tmp) / 'state.sqlite', policy(), SECRET, open_mode='create-or-open', clock=lambda: 1000)
                 store = (MemoryReplay(SECRET, lambda: 1000) if mode == 'memory' else SQLiteReplay(engine))
                 with mock.patch('replay.secrets.token_urlsafe', return_value=TOKEN):
                     token = store.issue(PEER)
@@ -33,7 +33,7 @@ class ReplayRngFaultTests(unittest.TestCase):
     def test_collision_race_admits_only_one_challenge(self):
         for mode in ('memory', 'sqlite'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
-                engine = SQLiteEngine(Path(tmp) / 'state.sqlite', policy(), SECRET, clock=lambda: 1000)
+                engine = SQLiteEngine(Path(tmp) / 'state.sqlite', policy(), SECRET, open_mode='create-or-open', clock=lambda: 1000)
                 store = (MemoryReplay(SECRET, lambda: 1000) if mode == 'memory' else SQLiteReplay(engine))
                 def attempt(_):
                     try: return store.issue(PEER)
@@ -48,7 +48,7 @@ class ReplayRngFaultTests(unittest.TestCase):
     def test_invalid_generator_result_and_exception_fail_closed(self):
         for mode in ('memory', 'sqlite'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
-                engine = SQLiteEngine(Path(tmp) / 'state.sqlite', policy(), SECRET, clock=lambda: 1000)
+                engine = SQLiteEngine(Path(tmp) / 'state.sqlite', policy(), SECRET, open_mode='create-or-open', clock=lambda: 1000)
                 store = (MemoryReplay(SECRET, lambda: 1000) if mode == 'memory' else SQLiteReplay(engine))
                 for bad in (None, 123, 'short', '!' * 43, 'é' * 43):
                     with self.subTest(bad=repr(bad)[:20]), mock.patch('replay.secrets.token_urlsafe', return_value=bad):

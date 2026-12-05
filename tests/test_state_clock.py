@@ -27,7 +27,7 @@ class StateClockTests(unittest.TestCase):
                 engine = Engine(settings, secret=SECRET, clock=lambda: now[0])
             else:
                 path = str(Path(tmp) / 'state.sqlite')
-                engine = SQLiteEngine(path, settings, SECRET, clock=lambda: now[0])
+                engine = SQLiteEngine(path, settings, SECRET, open_mode='create-or-open', clock=lambda: now[0])
             started = threading.Event()
             if mode == 'memory':
                 # Observe that input preparation has completed while the lock is held.

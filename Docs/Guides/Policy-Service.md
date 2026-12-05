@@ -10,6 +10,10 @@ An experimental, host-wired [sealed transport key grace mechanism](../Research/T
 
 The prototype policy optionally sets `ip_max_requests` and `device_max_requests` independently, both within one shared `window_seconds`; absent overrides use `max_requests`. Raising the IP threshold reduces some shared-network denial but can allow more abuse; self-reported device signals are forgeable and are not authentication. Changing persistent quota settings changes the SQLite policy fingerprint and existing databases are refused rather than silently reset. An opt-in soft IP challenge and an explicitly privileged shared-IP reset are experimental; see [Shared-IP Recovery](Shared-IP-Recovery.md) for security and abuse caveats.
 
+## Optional host-owned events
+
+A disabled-by-default [host event callback](Host-Events.md) can send fixed decision categories to application-owned code for onward delivery. A separate explicit option supplies validated normalized peer IP and signal values, which are sensitive; it is not a full raw request capture. This is best-effort telemetry, not a host-database quota adapter. A separately wired [Redis frequent-caller index](Redis-Frequency.md) is an optional, lossy cache and does not store authoritative quota state.
+
 ## Optional local metrics
 
 Pass one `ServiceMetrics()` as `metrics=` to both `Engine`/`SQLiteEngine` and `RequestService` to collect fixed-schema process-local decisions, gate durations, replay/adapter event categories, and memory-lock or SQLite `BEGIN IMMEDIATE` acquisition wait buckets. Capacity and storage failures are counted as decisions, not occupancy gauges; a service call may take multiple serialization samples. Unknown event labels are dropped, and metrics failures must not alter decisions. `python3 tools/synthetic_metrics_dashboard.py` demonstrates synthetic snapshots and illustrative alerts, not tuned production thresholds. Counts reset on restart and do not aggregate processes; no HTTP exporter, authentication, durable monitoring or production dashboard is provided. Parse failures before the service, external queues, replay-store lock wait, and operations outside this prototype are not covered.
