@@ -202,6 +202,40 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(restored.check(BODY, PEER)['decision'], 'allow')
         self.assertEqual(restored.check(BODY, PEER)['decision'], 'rate_limited')
 
+    def test_policy_admin_cli_upgrade_and_rollback_preserve_state(self):
+        socket_dir = os.environ.get('ARCHX_TEST_POSTGRES_SOCKET')
+        dsn = (f'host={socket_dir} dbname=postgres user=postgres' if socket_dir else
+               f"host=127.0.0.1 port={int(os.environ.get('ARCHX_TEST_POSTGRES_PORT', '5432'))} "
+               'dbname=archx_test user=archx_test password=synthetic-test-only')
+        env = dict(os.environ, ARCHX_POSTGRES_DSN=dsn, ARCHX_DEMO_SECRET=SECRET.decode())
+        with tempfile.TemporaryDirectory() as directory:
+            old, new = Path(directory) / 'old', Path(directory) / 'new'
+            old.write_text(json.dumps({'max_requests': 5, 'history_seconds': 60}))
+            new.write_text(json.dumps({'max_requests': 2, 'history_seconds': 60}))
+            def admin(current, target, *extra, offline=True):
+                args = [sys.executable, str(ROOT / 'demo/postgres_admin.py')]
+                if offline: args.append('--confirm-offline')
+                args += ['--config', str(current), '--target-config', str(target), *extra]
+                result = subprocess.run(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=20)
+                self.assertNotIn(SECRET.decode(), result.stdout + result.stderr)
+                self.assertNotIn(dsn, result.stdout + result.stderr)
+                self.assertNotIn(directory, result.stdout + result.stderr)
+                return result.returncode
+            self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
+            self.assertNotEqual(admin(old, new, offline=False), 0)
+            self.assertEqual(admin(old, new), 0)
+            tightened = policy(override={'max_requests': 2, 'history_seconds': 60})
+            current = PostgresEngine(connect, tightened, SECRET)
+            self.assertEqual(current.check(BODY, PEER)['decision'], 'allow')
+            self.assertNotEqual(admin(new, old), 0)
+            self.assertEqual(admin(new, old, '--allow-weakening'), 0)
+            self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'storage_error')
+            restored = PostgresEngine(connect, SETTINGS, SECRET)
+            self.assertEqual(restored.check(BODY, PEER)['decision'], 'allow')
+            self.assertEqual(restored.check(BODY, PEER)['decision'], 'allow')
+            self.assertEqual(restored.check(BODY, PEER)['decision'], 'allow')
+            self.assertEqual(restored.check(BODY, PEER)['decision'], 'rate_limited')
+
     def test_policy_migration_entropy_failure_rolls_back(self):
         tightened = policy(override={'max_requests': 2, 'history_seconds': 60})
         self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
