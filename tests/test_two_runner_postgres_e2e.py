@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Synthetic tests of two-runner fixture validation and output redaction."""
+import contextlib
+import hashlib
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+import two_runner_postgres_e2e as e2e
+
+
+class FakeProc:
+    def poll(self): return 0
+
+
+class FakeDB:
+    def execute(self, *args): return None
+    def commit(self): pass
+    def close(self): pass
+
+
+class RunnerTests(unittest.TestCase):
+    def test_bad_contact_or_certificate_does_not_leak(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cert = Path(tmp) / 'cert'; cert.write_bytes(b'synthetic certificate')
+            contact = Path(tmp) / 'contact'
+            contact.write_text(json.dumps({'hostname': 'PRIVATE_MARKER', 'password': 'a' * 48,
+                                            'secret': 'b' * 64, 'certificate_sha256': 'c' * 64}))
+            out = io.StringIO()
+            argv = ['tool', 'peer', '--contact', str(contact), '--cert', str(cert), '--binary', 'fake']
+            with patch.object(sys, 'argv', argv), contextlib.redirect_stdout(out):
+                self.assertEqual(e2e.main(), 1)
+            self.assertNotIn('PRIVATE_MARKER', out.getvalue())
+            self.assertNotIn('a' * 48, out.getvalue())
+            self.assertIn('No application, throughput or failover pass', out.getvalue())
+
+    def test_synthetic_assertion_sequence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cert = Path(tmp) / 'cert'; cert.write_bytes(b'synthetic certificate')
+            contact = Path(tmp) / 'contact'
+            contact.write_text(json.dumps({'hostname': 'synthetic.trycloudflare.com', 'password': 'a' * 48,
+                                            'secret': 'b' * 64,
+                                            'certificate_sha256': hashlib.sha256(cert.read_bytes()).hexdigest()}))
+            class Args: pass
+            args = Args(); args.contact = str(contact); args.cert = str(cert); args.binary = 'fake'
+            http = [(400, {'reason': 'replay_rejected'}), (200, {'decision': 'allow'}),
+                    (200, {'decision': 'allow'}), (429, {'decision': 'rate_limited'})]
+            out = io.StringIO()
+            with patch.object(e2e, 'start_client', return_value=FakeProc()), patch.object(e2e, 'connection', return_value=FakeDB()), \
+                    patch.object(e2e, 'start_service', return_value=(FakeProc(), 12345)), \
+                    patch.object(e2e, 'new_box', return_value={'synthetic': 'box'}), \
+                    patch.object(e2e, 'query_remote', side_effect=[{'decision': 'allow'}] * 3), \
+                    patch.object(e2e, 'http_request', side_effect=http), contextlib.redirect_stdout(out):
+                self.assertEqual(e2e.peer(args), 0)
+            self.assertIn('not a throughput', out.getvalue())
+            self.assertNotIn('synthetic.trycloudflare.com', out.getvalue())
+            self.assertNotIn('a' * 48, out.getvalue())
+
+
+if __name__ == '__main__': unittest.main(verbosity=2)
