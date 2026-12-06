@@ -10,8 +10,9 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: postgres-two-hour-${{ github.ref }}
-  cancel-in-progress: true
+  # Isolated disposable databases allow distinct revisions to run in parallel.
+  group: postgres-two-hour-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
 jobs:
   synthetic-soak:
     runs-on: ubuntu-24.04
