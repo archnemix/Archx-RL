@@ -229,6 +229,9 @@ def peer(args):
             throughput, allowed_rate, valid = evaluate(first, second, args.seconds, unavailable, recovered, recovery)
             note(f"First runner: scheduled {first['scheduled']}, completed {first['completed']}, allowed {first['decisions'].get('allow', 0)}, p95 {first['p95_seconds']} s, duration {first['wall_seconds']} s, start offset {first['start_offset_seconds']} s.")
             note(f"Second runner: scheduled {second['scheduled']}, completed {second['completed']}, allowed {second['decisions'].get('allow', 0)}, p95 {second['p95_seconds']} s, duration {second['wall_seconds']} s, start offset {second['start_offset_seconds']} s.")
+            for label, observed in (('First', first), ('Second', second)):
+                counts = observed['decisions']
+                note(f"{label} decision counts: allow {counts.get('allow', 0)}; rate_limited {counts.get('rate_limited', 0)}; storage_error {counts.get('storage_error', 0)}; capacity_exceeded {counts.get('capacity_exceeded', 0)}; transport_error {counts.get('transport_error', 0)}; unexpected {counts.get('unexpected', 0)}; overload {counts.get('overload', 0)}.")
             note(f"Offered 52 requests/s across two GitHub-hosted VMs; conservative combined completed {throughput} requests/s and allowed {allowed_rate} requests/s; stopped local relay outcome {unavailable}, recovery {recovered} in {recovery} s.")
             note('Synthetic test with two independent application VMs and one primary over a temporary public Cloudflare relay with verified PostgreSQL TLS. No primary failover, disaster recovery, production traffic, maximum-capacity or provider uptime guarantee is established.')
             note(('Workload and outage assertions passed' if valid else 'Workload or outage assertions failed') + ('; selected two-hour duration met.' if args.seconds >= 7200 else '; short run is not two-hour evidence.'), failure=not valid)
@@ -248,6 +251,9 @@ def await_source(path, seconds):
         if value == 'ok':
             note('The peer reported that synthetic workload and controlled-outage assertions passed; see the peer job for metrics.')
             return 0
+        if value == 'fail':
+            note('The peer reported that the synthetic workload or recovery assertions failed; see the peer job for metrics.', failure=True)
+            return 1
         break
     raise RuntimeError('peer workload did not pass')
 
