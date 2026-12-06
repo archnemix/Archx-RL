@@ -11,6 +11,7 @@ on:
       - 'tools/postgres_service_soak.py'
       - 'tools/postgres_saturation.py'
       - 'tests/test_postgres_engine.py'
+      - 'tests/test_postgres_failover.py'
       - 'tests/test_postgres_atomic_research.py'
       - 'tests/postgres_history_model.py'
       - 'tests/postgres_commit_drop_proxy.py'
@@ -24,6 +25,7 @@ on:
       - 'tools/postgres_service_soak.py'
       - 'tools/postgres_saturation.py'
       - 'tests/test_postgres_engine.py'
+      - 'tests/test_postgres_failover.py'
       - 'tests/test_postgres_atomic_research.py'
       - 'tests/postgres_history_model.py'
       - 'tests/postgres_commit_drop_proxy.py'
@@ -73,3 +75,5 @@ jobs:
           ARCHX_ENABLE_POSTGRES_ENGINE: '1'
           ARCHX_TEST_POSTGRES_PORT: '5432'
         run: python tools/postgres_saturation.py
+      - name: Negative physical stale-standby promotion test
+        run: ARCHX_ENABLE_PG_FAILOVER=1 ARCHX_PG_BIN="$(pg_config --bindir)" python tests/test_postgres_failover.py

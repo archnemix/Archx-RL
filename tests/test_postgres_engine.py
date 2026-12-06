@@ -508,6 +508,25 @@ class DatabaseTests(unittest.TestCase):
                 PostgresEngine(factory, SETTINGS, SECRET)
         self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
 
+    def test_default_persistence_and_errors_do_not_expose_raw_inputs(self):
+        replay = PostgresReplay(self.engine)
+        nonce = replay.issue(PEER)
+        result = self.engine.check(BODY, PEER)
+        self.assertEqual(result['decision'], 'allow')
+        with connect() as db:
+            values = []
+            for table in ('meta', 'windows', 'observations', 'signals', 'replay_challenges_v1'):
+                values.extend(db.execute('SELECT * FROM archx_experimental_v1.' + table).fetchall())
+        persisted = repr(values)
+        for private in (SECRET.decode(), PEER, nonce, BODY['signals']['machine_id']):
+            self.assertNotIn(private, persisted)
+            self.assertNotIn(private, repr(result))
+        def unavailable(): raise RuntimeError('synthetic-private-marker')
+        self.engine._factory = unavailable
+        outcome = RequestService(self.engine).check(BODY, PEER)
+        self.assertEqual(outcome['decision'], 'storage_error')
+        self.assertNotIn('synthetic-private-marker', repr(outcome))
+
     def test_disconnected_factory_returns_storage_error(self):
         def down(): raise RuntimeError('private-marker')
         self.engine._factory = down
