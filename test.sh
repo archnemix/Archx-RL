@@ -115,6 +115,7 @@ ARCHX_ENABLE_POSTGRES_RESEARCH=0 python3 tests/test_postgres_atomic_research.py
 python3 tests/test_postgres_soak_report.py
 python3 tests/test_two_runner_network_probe.py
 python3 tests/test_two_runner_postgres_e2e.py
+python3 tests/test_two_runner_postgres_load.py
 python3 tests/test_replay_clock_faults.py
 python3 tests/test_replay_rng_faults.py
 python3 tests/test_proxy.py

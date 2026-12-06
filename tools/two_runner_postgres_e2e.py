@@ -56,21 +56,25 @@ def connection(port, password, cert):
                            dbname='archx_two_runner', sslmode='verify-full', sslrootcert=str(cert), connect_timeout=5)
 
 
-def start_service(port, password, secret, cert, directory):
+def start_service(port, password, secret, cert, directory, *, override=None, sealed=True, trusted_proxy=False):
     from psycopg.conninfo import make_conninfo
     config = directory / 'policy.json'
     key = directory / 'sealed-key'
-    config.write_text(json.dumps(OVERRIDE), encoding='utf-8')
-    key.write_text(KEY.hex(), encoding='ascii'); key.chmod(0o600)
+    config.write_text(json.dumps(OVERRIDE if override is None else override), encoding='utf-8')
+    if sealed:
+        key.write_text(KEY.hex(), encoding='ascii'); key.chmod(0o600)
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0)); service_port = sock.getsockname()[1]
     dsn = make_conninfo(host='localhost', port=port, user='archx_two_runner', password=password,
                         dbname='archx_two_runner', sslmode='verify-full', sslrootcert=str(cert), connect_timeout=5)
     env = dict(os.environ, ARCHX_POSTGRES_DSN=dsn, ARCHX_DEMO_SECRET=secret)
-    proc = subprocess.Popen([sys.executable, str(ROOT / 'demo/server.py'), '--host', '127.0.0.1',
-                             '--port', str(service_port), '--experimental-postgres', '--config', str(config),
-                             '--sealed-private-key', str(key)], env=env,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    command = [sys.executable, str(ROOT / 'demo/server.py'), '--host', '127.0.0.1',
+               '--port', str(service_port), '--experimental-postgres', '--config', str(config)]
+    if sealed: command += ['--sealed-private-key', str(key)]
+    if trusted_proxy:
+        command += ['--trusted-proxy', '127.0.0.0/8', '--max-connections', '256',
+                    '--connection-rate', '100', '--connection-burst', '256']
+    proc = subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     deadline = time.monotonic() + 45
     while time.monotonic() < deadline:
         if proc.poll() is not None: raise RuntimeError('demo service did not start')
