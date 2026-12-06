@@ -1,0 +1,313 @@
+"""Experimental shared PostgreSQL adapter for the Python policy prototype.
+
+This is NOT a production backend: it requires a single, correctly fenced and
+non-rollbackable PostgreSQL primary, trusted DB and operators, authenticated
+transport and coordinated clocks. It has no failover, migrations, safe restore
+or distributed business-operation transaction. See Docs/Research/PostgreSQL-Engine.md.
+"""
+import copy
+import math
+import secrets
+import sqlite3
+import threading
+import time
+
+from engine import Engine, policy
+from replay import MemoryReplay, SQLiteReplay
+from sqlite_engine import SQLiteEngine, persistent_checks
+
+_SCHEMA = 'archx_experimental_v1'
+_DDL = (
+    'CREATE TABLE guard (id INTEGER PRIMARY KEY CHECK (id = 1), last_time DOUBLE PRECISION)',
+    'CREATE TABLE meta (name TEXT PRIMARY KEY, value TEXT NOT NULL)',
+    'CREATE TABLE windows (key TEXT PRIMARY KEY, start DOUBLE PRECISION NOT NULL, count BIGINT NOT NULL)',
+    'CREATE INDEX windows_start ON windows(start)',
+    'CREATE TABLE observations (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, expires DOUBLE PRECISION NOT NULL, fingerprint TEXT NOT NULL UNIQUE)',
+    'CREATE INDEX observations_expires ON observations(expires)',
+    'CREATE TABLE signals (observation_id BIGINT NOT NULL REFERENCES observations(id) ON DELETE CASCADE, name TEXT NOT NULL, token TEXT NOT NULL, PRIMARY KEY (observation_id, name))',
+    'CREATE INDEX signals_lookup ON signals(name, token, observation_id)',
+    'CREATE INDEX signals_by_name ON signals(name, observation_id)',
+    'CREATE TABLE replay_challenges_v1 (token TEXT PRIMARY KEY, peer TEXT NOT NULL, expires DOUBLE PRECISION NOT NULL)',
+    'CREATE INDEX replay_challenges_expiry ON replay_challenges_v1(expires)',
+    'CREATE INDEX replay_challenges_peer ON replay_challenges_v1(peer)',
+)
+
+
+def _settings(secret, settings, max_entries, ttl, capacity, per_peer):
+    if not isinstance(secret, bytes) or len(secret) < 32:
+        raise ValueError('Persistent secret must be at least 32 bytes')
+    if not isinstance(settings, dict) or not isinstance(settings.get('name'), str):
+        raise ValueError('Canonical policy required')
+    normalized = policy(settings['name'], {k: v for k, v in settings.items() if k != 'name'})
+    if normalized != settings:
+        raise ValueError('Canonical policy required')
+    if type(max_entries) is not int or not 1 <= max_entries <= 1000000:
+        raise ValueError('Invalid capacity')
+    if type(ttl) is not int or not 1 <= ttl <= 300:
+        raise ValueError('Invalid replay TTL')
+    if type(capacity) is not int or type(per_peer) is not int or not 1 <= per_peer <= capacity <= 1000000:
+        raise ValueError('Invalid replay capacity')
+    checks = persistent_checks(secret, settings)
+    checks['schema'] = 'postgres-experimental-v1'
+    checks.update(max_entries=str(max_entries), replay_ttl=str(ttl),
+                  replay_capacity=str(capacity), replay_per_peer=str(per_peer))
+    return checks
+
+
+def _database_identity(con):
+    """Recognize one PostgreSQL cluster and its current primary timeline.
+
+    This blocks ordinary standby promotion, not stale same-timeline restore,
+    unfenced duplicate primaries or malicious modification of the metadata.
+    """
+    if con.execute('SELECT pg_is_in_recovery()').fetchone() != (False,):
+        raise sqlite3.DatabaseError('Experimental PostgreSQL primary required')
+    system = con.execute('SELECT system_identifier::text FROM pg_control_system()').fetchone()[0]
+    walfile = con.execute('SELECT pg_walfile_name(pg_current_wal_lsn())').fetchone()[0]
+    if (type(system) is not str or not system.isascii() or not system.isdecimal() or
+            not 1 <= len(system) <= 24 or type(walfile) is not str or len(walfile) != 24 or
+            any(c not in '0123456789ABCDEF' for c in walfile)):
+        raise sqlite3.DatabaseError('Experimental PostgreSQL identity unavailable')
+    return system, walfile[:8]
+
+
+def _new_generation(previous=None):
+    value = secrets.token_hex(32)
+    if (type(value) is not str or len(value) != 64 or
+            any(c not in '0123456789abcdef' for c in value) or value == previous):
+        raise ValueError('Fresh policy generation unavailable')
+    return value
+
+
+def initialize(connect, secret, settings, *, max_entries=10000, ttl=120, capacity=10000, per_peer=5):
+    """Explicitly create a fresh dedicated schema; never repair or overwrite one.
+
+    The caller must supply a connection factory using a dedicated trusted DB.
+    A failed commit is ambiguous: inspect out-of-band before trying again.
+    """
+    checks = _settings(secret, settings, max_entries, ttl, capacity, per_peer)
+    checks['generation'] = _new_generation()
+    con = None
+    try:
+        con = connect()
+        if getattr(con, 'autocommit', None) is not False or getattr(getattr(con, 'info', None), 'transaction_status', None) != 0:
+            raise ValueError('A fresh transactional connection is required')
+        con.execute("SET LOCAL synchronous_commit = 'on'")
+        system, timeline = _database_identity(con)
+        checks.update(cluster_system=system, cluster_timeline=timeline)
+        con.execute('CREATE SCHEMA ' + _SCHEMA)
+        con.execute('SET LOCAL search_path TO ' + _SCHEMA)
+        for statement in _DDL:
+            con.execute(statement)
+        con.execute('INSERT INTO guard(id, last_time) VALUES (1, NULL)')
+        with con.cursor() as cur:
+            cur.executemany('INSERT INTO meta(name,value) VALUES (%s,%s)', list(checks.items()))
+        con.commit()
+    except Exception:
+        if con is not None:
+            try: con.rollback()
+            except Exception: pass
+        raise sqlite3.DatabaseError('Experimental PostgreSQL initialization unavailable') from None
+    finally:
+        if con is not None:
+            try: con.close()
+            except Exception: pass
+
+
+class _Inserted:
+    def __init__(self, value):
+        self.lastrowid = value
+
+
+class _Connection:
+    """Restricted translation of the policy engine's fixed internal SQL only."""
+    def __init__(self, raw, local):
+        self.raw, self.local = raw, local
+
+    def execute(self, sql, params=()):
+        try:
+            statement = sql.replace('?', '%s')
+            identity = statement.startswith('INSERT INTO observations(expires, fingerprint) VALUES')
+            if identity: statement += ' RETURNING id'
+            cur = self.raw.execute(statement, params)
+            if identity:
+                return _Inserted(cur.fetchone()[0])
+            return cur
+        except Exception:
+            raise sqlite3.DatabaseError('Experimental PostgreSQL storage unavailable') from None
+
+    def executemany(self, sql, params):
+        try:
+            cur = self.raw.cursor()
+            cur.executemany(sql.replace('?', '%s'), params)
+            return cur
+        except Exception:
+            raise sqlite3.DatabaseError('Experimental PostgreSQL storage unavailable') from None
+
+    def commit(self):
+        try: self.raw.commit()
+        except Exception: raise sqlite3.DatabaseError('Experimental PostgreSQL commit unavailable') from None
+
+    def rollback(self):
+        try: self.raw.rollback()
+        except Exception: pass
+
+    def close(self):
+        if hasattr(self.local, 'now'): del self.local.now
+        try: self.raw.close()
+        except Exception: pass
+
+
+class PostgresEngine(Engine):
+    """Reuse the real SQLite policy operations under a PostgreSQL row lock.
+
+    Each operation obtains a fresh connection and locks one guard row. This
+    intentionally serializes the entire store. Policy preparation outside the
+    transaction uses the application host clock; state expiry uses DB time
+    sampled after locking. Operators must keep all host and database clocks in
+    sync. The reused SQLite methods use only the fixed translated SQL above.
+    """
+    _prune_windows = SQLiteEngine._prune_windows
+    _prune_observations = SQLiteEngine._prune_observations
+    _charge = SQLiteEngine._charge
+    check = SQLiteEngine.check
+    reject_malformed = SQLiteEngine.reject_malformed
+    reset_ip_window = SQLiteEngine.reset_ip_window
+    cleanup_expired = SQLiteEngine.cleanup_expired
+
+    def _storage_error(self, exc=None):
+        # Do not misclassify PostgreSQL errors as SQLite metrics or expose text.
+        return Engine._storage_error(self)
+
+    def __init__(self, connect, settings, secret, *, max_entries=10000, ttl=120,
+                 capacity=10000, per_peer=5, geo=None, metrics=None):
+        if not callable(connect): raise ValueError('Connection factory required')
+        self._checks = _settings(secret, settings, max_entries, ttl, capacity, per_peer)
+        self._generation = None
+        self._identity = None
+        self._factory = connect
+        self._local = threading.local()
+        Engine.__init__(self, settings=copy.deepcopy(settings), secret=secret, geo=geo,
+                        max_entries=max_entries, metrics=metrics,
+                        clock=lambda: getattr(self._local, 'now', time.time()))
+        self._clock_ref = self.clock
+        self.ttl, self.replay_capacity, self.replay_per_peer = ttl, capacity, per_peer
+        # Opening never provisions, repairs or changes state.
+        con = self.connect()
+        try:
+            self._begin_writer(con)
+            con.rollback()
+        finally:
+            con.close()
+
+    def connect(self):
+        raw = None
+        try:
+            raw = self._factory()
+            if getattr(raw, 'autocommit', None) is not False or getattr(getattr(raw, 'info', None), 'transaction_status', None) != 0:
+                raise ValueError('A fresh transactional connection is required')
+            raw.execute("SET LOCAL synchronous_commit = 'on'")
+            raw.execute("SET LOCAL lock_timeout = '2s'")
+            raw.execute("SET LOCAL statement_timeout = '5s'")
+            raw.execute('SET LOCAL search_path TO ' + _SCHEMA)
+            return _Connection(raw, self._local)
+        except Exception:
+            if raw is not None:
+                try: raw.close()
+                except Exception: pass
+            raise sqlite3.DatabaseError('Experimental PostgreSQL storage unavailable') from None
+
+    def _begin_writer(self, con):
+        started = time.perf_counter()
+        try:
+            guard = con.execute('SELECT last_time FROM guard WHERE id=? FOR UPDATE', (1,)).fetchone()
+        finally:
+            self._record_wait(started)
+        if guard is None:
+            raise sqlite3.DatabaseError('Experimental PostgreSQL state unavailable')
+        try:
+            current = _settings(self.secret, self.settings, self.max_entries, self.ttl,
+                                self.replay_capacity, self.replay_per_peer)
+        except (ValueError, TypeError, KeyError):
+            raise sqlite3.DatabaseError('Experimental PostgreSQL metadata mismatch') from None
+        metadata = dict(con.execute('SELECT name,value FROM meta').fetchall())
+        generation = metadata.pop('generation', None)
+        recorded_identity = (metadata.pop('cluster_system', None), metadata.pop('cluster_timeline', None))
+        identity = _database_identity(con)
+        if (self.clock is not self._clock_ref or type(generation) is not str or len(generation) != 64 or
+                any(c not in '0123456789abcdef' for c in generation) or
+                (self._generation is not None and generation != self._generation) or
+                (self._identity is not None and identity != self._identity) or identity != recorded_identity or
+                current != self._checks or metadata != self._checks):
+            raise sqlite3.DatabaseError('Experimental PostgreSQL metadata or primary timeline mismatch')
+        self._generation, self._identity = generation, identity
+        now = con.execute('SELECT EXTRACT(EPOCH FROM clock_timestamp())::double precision').fetchone()[0]
+        last = guard[0]
+        if (type(now) is not float or not math.isfinite(now) or now <= 0 or
+                (last is not None and (not math.isfinite(last) or now < last))):
+            raise sqlite3.DatabaseError('Experimental PostgreSQL clock unavailable')
+        con.execute('UPDATE guard SET last_time=? WHERE id=?', (now, 1))
+        self._local.now = now
+
+
+def switch_policy(engine, target, *, allow_weakening=False):
+    """Offline threshold migration without deleting quota, history or replay.
+
+    All nodes must be stopped and drained for the rollout. Only the same narrow
+    threshold fields as SQLite's prototype migration may change. Rollback to a
+    weaker threshold requires explicit authorization and does not restore an old
+    database. A commit error is ambiguous; keep all nodes stopped and inspect.
+    """
+    from policy_migration import _MUTABLE, _validated
+    if type(engine) is not PostgresEngine or type(allow_weakening) is not bool:
+        raise ValueError('PostgreSQL engine and explicit boolean authorization required')
+    old, new = _validated(engine.settings), _validated(target)
+    if any(old.get(k) != new.get(k) for k in (set(old) | set(new)) - _MUTABLE):
+        raise ValueError('Only supported threshold changes are allowed')
+    if not allow_weakening:
+        if new['max_requests'] > old['max_requests']:
+            raise ValueError('Default quota cannot increase')
+        for key in ('ip_max_requests', 'device_max_requests'):
+            if new.get(key, new['max_requests']) > old.get(key, old['max_requests']):
+                raise ValueError('Effective quota cannot increase')
+        if 'ip_challenge_after' in old and ('ip_challenge_after' not in new or
+                                           new['ip_challenge_after'] > old['ip_challenge_after']):
+            raise ValueError('IP challenge cannot be weakened')
+    updated = _settings(engine.secret, new, engine.max_entries, engine.ttl,
+                        engine.replay_capacity, engine.replay_per_peer)
+    con = engine.connect()
+    try:
+        engine._begin_writer(con)
+        generation = _new_generation(engine._generation)
+        if con.execute('UPDATE meta SET value=? WHERE name=?', (updated['policy_check'], 'policy_check')).rowcount != 1:
+            raise sqlite3.DatabaseError('Experimental PostgreSQL policy metadata missing')
+        if con.execute('UPDATE meta SET value=? WHERE name=?', (generation, 'generation')).rowcount != 1:
+            raise sqlite3.DatabaseError('Experimental PostgreSQL generation missing')
+        expected = dict(updated, generation=generation, cluster_system=engine._identity[0],
+                        cluster_timeline=engine._identity[1])
+        if dict(con.execute('SELECT name,value FROM meta').fetchall()) != expected:
+            raise sqlite3.DatabaseError('Experimental PostgreSQL metadata mismatch')
+        con.commit()
+    except BaseException:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+
+
+class PostgresReplay(SQLiteReplay):
+    """Shared replay state with the same single-row serialization as the gate."""
+    def __init__(self, engine):
+        if type(engine) is not PostgresEngine:
+            raise ValueError('Experimental PostgreSQL engine required')
+        MemoryReplay.__init__(self, engine.secret, engine.clock, ttl=engine.ttl,
+                              capacity=engine.replay_capacity, per_peer=engine.replay_per_peer)
+        self.engine = engine
+
+    def _begin_writer(self, con):
+        self.engine._begin_writer(con)
+        if (self.secret != self.engine.secret or self.clock is not self.engine._clock_ref or
+                type(self.ttl) is not int or self.ttl != self.engine.ttl or
+                type(self.capacity) is not int or self.capacity != self.engine.replay_capacity or
+                type(self.per_peer) is not int or self.per_peer != self.engine.replay_per_peer):
+            raise sqlite3.DatabaseError('Experimental PostgreSQL replay configuration changed')

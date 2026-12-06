@@ -16,6 +16,7 @@ printf '\004notbase64' > "$tmp/corpus/cipher-v3"
 printf '\005{"timestamp":1e999}' > "$tmp/corpus/json-overflow"
 printf '\005{"a":[1.5,0,-2]}' > "$tmp/corpus/json-finite"
 printf '\005{"a":1,"a":2}' > "$tmp/corpus/json-duplicate"
+printf '\006{"max_requests":5,"history_seconds":60}' > "$tmp/corpus/postgres-policy"
 python=$(command -v python3)
 "$python" - "$tmp/corpus" <<'PY'
 import pathlib,sys

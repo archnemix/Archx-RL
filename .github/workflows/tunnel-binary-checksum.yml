@@ -1,0 +1,23 @@
+# Obtain the digest of a public, versioned test-only relay binary; do not run it.
+name: Test relay binary digest
+on:
+  push:
+    paths:
+      - '.github/workflows/tunnel-binary-checksum.yml'
+permissions:
+  contents: read
+jobs:
+  checksum:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Download a pinned upstream release asset without executing it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          gh release download 2026.12.0 --repo cloudflare/cloudflared --pattern cloudflared-linux-amd64 >/dev/null
+          digest=$(sha256sum cloudflared-linux-amd64 | cut -d' ' -f1)
+          echo "::notice title=Test relay binary SHA256::$digest"

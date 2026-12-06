@@ -1,0 +1,101 @@
+# This is a network prerequisite, NOT a multi-server application test.
+# Only disposable synthetic traffic is used. Contact details are encrypted to
+# an ephemeral public key before leaving the runner and are never printed.
+name: Two GitHub runner network prerequisite
+on:
+  push:
+    paths:
+      - '.github/workflows/two-runner-connectivity.yml'
+      - 'tools/two_runner_network_probe.py'
+      - 'tests/test_two_runner_network_probe.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  first-runner:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check synthetic network probe
+        run: python tests/test_two_runner_network_probe.py
+      - name: Wait for second runner's ephemeral public key
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -eu
+          umask 077
+          for i in $(seq 1 60); do
+            if gh run download "$GITHUB_RUN_ID" --name second-runner-public-key --dir "$RUNNER_TEMP/peer-key" >/dev/null 2>&1; then exit 0; fi
+            sleep 3
+          done
+          echo '::error::Public-key rendezvous timed out; no multi-server end-to-end test ran.'
+          exit 1
+      - name: Start temporary authenticated listener and encrypt its contact
+        shell: bash
+        run: |
+          set -eu
+          umask 077
+          nohup python tools/two_runner_network_probe.py listen --contact "$RUNNER_TEMP/contact.json" --result "$RUNNER_TEMP/result" >/dev/null 2>&1 &
+          for i in $(seq 1 15); do
+            if [ -s "$RUNNER_TEMP/contact.json" ]; then break; fi
+            sleep 1
+          done
+          if [ ! -s "$RUNNER_TEMP/contact.json" ]; then
+            echo '::error::Listener could not start; no multi-server end-to-end test ran.'
+            exit 1
+          fi
+          openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/peer-key/public.pem" -in "$RUNNER_TEMP/contact.json" -out "$RUNNER_TEMP/contact.enc" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 >/dev/null 2>&1
+          rm -f "$RUNNER_TEMP/contact.json"
+      - name: Share encrypted temporary contact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: first-runner-encrypted-contact
+          path: ${{ runner.temp }}/contact.enc
+          retention-days: 1
+      - name: Verify second runner reached the listener
+        run: python tools/two_runner_network_probe.py await-result --result "$RUNNER_TEMP/result"
+  second-runner:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check synthetic network probe
+        run: python tests/test_two_runner_network_probe.py
+      - name: Create ephemeral encryption key
+        shell: bash
+        run: |
+          set -eu
+          umask 077
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$RUNNER_TEMP/private.pem" >/dev/null 2>&1
+          openssl pkey -in "$RUNNER_TEMP/private.pem" -pubout -out "$RUNNER_TEMP/public.pem" >/dev/null 2>&1
+      - name: Share public key only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: second-runner-public-key
+          path: ${{ runner.temp }}/public.pem
+          retention-days: 1
+      - name: Wait for encrypted temporary contact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -eu
+          for i in $(seq 1 60); do
+            if gh run download "$GITHUB_RUN_ID" --name first-runner-encrypted-contact --dir "$RUNNER_TEMP/peer-contact" >/dev/null 2>&1; then exit 0; fi
+            sleep 3
+          done
+          echo '::error::Encrypted rendezvous timed out; no multi-server end-to-end test ran.'
+          exit 1
+      - name: Decrypt and probe first runner's private listener
+        shell: bash
+        run: |
+          set -eu
+          umask 077
+          openssl pkeyutl -decrypt -inkey "$RUNNER_TEMP/private.pem" -in "$RUNNER_TEMP/peer-contact/contact.enc" -out "$RUNNER_TEMP/contact.json" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 >/dev/null 2>&1
+          python tools/two_runner_network_probe.py probe --contact "$RUNNER_TEMP/contact.json"

@@ -16,6 +16,8 @@ with atheris.instrument_imports():
     from sealed_payload import PREFIX, PREFIX_V3, TransportKeyRing, unseal, unseal_v3
     from signal_validation import SIGNALS, normalize_signal
     from service import parse_json
+    from engine import policy
+    from postgres_engine import _settings as postgres_settings
 
 KEY = PrivateKey(bytes(range(32)))  # explicitly public synthetic fixture
 RING = TransportKeyRing({'test': bytes(KEY)})
@@ -34,7 +36,7 @@ def rejected_or_value(fn):
 def TestOneInput(data):
     if not data or len(data) > 9000:
         return
-    mode, body = data[0] % 6, data[1:]
+    mode, body = data[0] % 7, data[1:]
     if mode == 0:
         name = SIGNALS[(body[0] if body else 0) % len(SIGNALS)]
         value = body[1:].decode('utf-8', 'replace')
@@ -56,6 +58,16 @@ def TestOneInput(data):
             actual = rejected_or_value(lambda: unseal_v3({'version': 'sealed-v3', 'key_id': 'test', 'ciphertext': sealed}, RING))
             expected = body[len(inner):] if body.startswith(inner) and len(body) <= 6144 and len(sealed) <= 8192 else None
         assert actual == expected
+    elif mode == 6:
+        try:
+            value = parse_json(body)
+            if not isinstance(value, dict): return
+            settings = policy(override=value)
+            checks = postgres_settings(b'synthetic-fuzz-secret-at-least-32-bytes', settings, 10000, 120, 10000, 5)
+        except (ValueError, TypeError, KeyError):
+            return
+        assert checks['schema'] == 'postgres-experimental-v1'
+        assert checks['max_entries'] == '10000'
     elif mode == 5:
         try:
             result = parse_json(body)

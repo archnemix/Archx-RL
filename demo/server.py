@@ -4,6 +4,7 @@ import argparse
 import ipaddress
 import json
 import os
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -102,7 +103,7 @@ class Handler(BaseHTTPRequestHandler):
                 try: history.append(json.loads(file.read_text()))
                 except (OSError, ValueError): pass
             history.sort(key=lambda item:item.get('tested_at_utc',''), reverse=True)
-            return self.json({'policy':self.server.engine.settings,'signals':SIGNALS,'survey':survey, 'survey_history':history, 'storage_mode':'sqlite' if isinstance(self.server.engine,SQLiteEngine) else 'memory', 'notice':'Demo only. TCP peer IP is used unless a trusted sanitizing proxy was explicitly configured.'})
+            return self.json({'policy':self.server.engine.settings,'signals':SIGNALS,'survey':survey, 'survey_history':history, 'storage_mode':getattr(self.server, 'storage_mode', 'sqlite' if isinstance(self.server.engine,SQLiteEngine) else 'memory'), 'notice':'Demo only. TCP peer IP is used unless a trusted sanitizing proxy was explicitly configured.'})
         files={'/':('index.html','text/html; charset=utf-8'),'/style.css':('style.css','text/css; charset=utf-8'),'/app.js':('app.js','text/javascript; charset=utf-8'),'/turnstile':('turnstile.html','text/html; charset=utf-8'),'/turnstile.js':('turnstile.js','text/javascript; charset=utf-8'),'/browser-test':('browser-test.html','text/html; charset=utf-8'),'/browser-test.js':('browser-test.js','text/javascript; charset=utf-8')}
         if path == '/browser-client.mjs':
             try: data=(ROOT.parent/'build/browser/archx-client.mjs').read_bytes()
@@ -163,6 +164,8 @@ def main():
     parser.add_argument('--connection-deadline',type=float,default=15,help='absolute socket lifetime in seconds (max 300)')
     parser.add_argument('--preset',choices=list(PRESETS),default='basic'); parser.add_argument('--config',help='JSON policy override file'); parser.add_argument('--geo',help='JSON list of trusted CIDR timezone mappings'); parser.add_argument('--db',help='existing private SQLite database file (requires ARCHX_DEMO_SECRET of at least 32 bytes)')
     parser.add_argument('--initialize-db', action='store_true', help='explicitly create a new database; fails if the path already exists')
+    parser.add_argument('--experimental-postgres', action='store_true', help='opt into the experimental shared PostgreSQL prototype (not for production)')
+    parser.add_argument('--initialize-postgres', action='store_true', help='explicitly create a new experimental PostgreSQL schema')
     parser.add_argument('--initialize-replay', action='store_true', help='explicitly initialize or adopt replay state on an existing database; never use to repair missing state')
     parser.add_argument('--trusted-proxy',action='append',default=[],help='trusted proxy CIDR; must overwrite X-Forwarded-For with one client address')
     parser.add_argument('--sealed-private-key',help='private 32-byte hex key file; requires encrypted check requests')
@@ -183,14 +186,38 @@ def main():
         parser.error('--initialize-db requires --db')
     if args.initialize_replay and (not args.db or not args.sealed_private_key or args.initialize_db):
         parser.error('--initialize-replay requires an existing --db and --sealed-private-key')
+    if args.initialize_postgres and not args.experimental_postgres:
+        parser.error('--initialize-postgres requires --experimental-postgres')
+    if args.experimental_postgres and (args.db or args.initialize_db or args.initialize_replay):
+        parser.error('Choose either SQLite or the experimental PostgreSQL backend')
     try:
-        engine = (SQLiteEngine(args.db, policy(args.preset,override), secret=secret, geo=geo,
-                               open_mode='create-new' if args.initialize_db else 'open-existing')
-                  if args.db else Engine(policy(args.preset,override),secret=secret,geo=geo))
+        settings = policy(args.preset, override)
+        if args.experimental_postgres:
+            from postgres_engine import PostgresEngine, initialize
+            try:
+                import psycopg
+            except ImportError:
+                parser.error('Experimental PostgreSQL requires psycopg 3')
+            dsn = os.getenv('ARCHX_POSTGRES_DSN')
+            if not dsn:
+                parser.error('Experimental PostgreSQL requires ARCHX_POSTGRES_DSN')
+            def connect():
+                return psycopg.connect(dsn, connect_timeout=3)
+            if args.initialize_postgres:
+                initialize(connect, secret, settings)
+            engine = PostgresEngine(connect, settings, secret, geo=geo)
+        else:
+            engine = (SQLiteEngine(args.db, settings, secret=secret, geo=geo,
+                                   open_mode='create-new' if args.initialize_db else 'open-existing')
+                      if args.db else Engine(settings, secret=secret, geo=geo))
     except FileNotFoundError:
         parser.error('Database not found; use --initialize-db only for a deliberately new database')
     except FileExistsError:
         parser.error('Database already exists; omit --initialize-db to open it')
+    except (ValueError, sqlite3.Error):
+        if args.experimental_postgres:
+            parser.error('Experimental PostgreSQL startup failed; inspect configuration or database state without logging credentials')
+        raise
     try:
         httpd=BoundedDemoServer((args.host,args.port),Handler,max_connections=args.max_connections,
             connection_rate=args.connection_rate,connection_burst=args.connection_burst,
@@ -198,6 +225,7 @@ def main():
     except ValueError as exc:
         parser.error(str(exc))
     httpd.engine=engine
+    httpd.storage_mode = 'postgres-experimental' if args.experimental_postgres else ('sqlite' if args.db else 'memory')
     try: httpd.trusted_proxies=trusted_networks(args.trusted_proxy)
     except ValueError as exc: parser.error(str(exc))
     httpd.sealed_key=read_key(args.sealed_private_key,private=True) if args.sealed_private_key else None
@@ -205,8 +233,15 @@ def main():
         try: import nacl.public
         except ImportError: parser.error('Encrypted mode requires PyNaCl; see demo/requirements-secure.txt')
     try:
-        httpd.replay = (SQLiteReplay(engine, initialize=args.initialize_db or args.initialize_replay)
-                        if isinstance(engine, SQLiteEngine) else MemoryReplay(engine.secret, engine.clock)) if httpd.sealed_key else None
+        if not httpd.sealed_key:
+            httpd.replay = None
+        elif args.experimental_postgres:
+            from postgres_engine import PostgresReplay
+            httpd.replay = PostgresReplay(engine)
+        elif isinstance(engine, SQLiteEngine):
+            httpd.replay = SQLiteReplay(engine, initialize=args.initialize_db or args.initialize_replay)
+        else:
+            httpd.replay = MemoryReplay(engine.secret, engine.clock)
     except ReplayUnavailable:
         httpd.server_close()
         parser.error('Replay state unavailable or mismatched; inspect and restore or migrate explicitly')

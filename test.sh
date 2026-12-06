@@ -80,6 +80,10 @@ python3 tests/test_sqlite_process_exit.py
 python3 tests/test_limiter_model.py
 python3 tests/test_sqlite_policy_migration.py
 python3 tests/test_sqlite_migration_process_exit.py
+python3 tests/test_sqlite_admin.py
+python3 tests/test_sqlite_quarantine_e2e.py
+python3 tests/test_postgres_engine.py
+python3 tests/test_postgres_failover.py
 python3 tests/test_sqlite_maintenance_rows.py
 python3 tests/test_empty_schema_migration.py
 python3 tests/test_empty_key_rotation.py
@@ -108,6 +112,10 @@ python3 tests/test_browser.py
 python3 tests/test_replay.py
 python3 tests/test_replay_model.py
 ARCHX_ENABLE_POSTGRES_RESEARCH=0 python3 tests/test_postgres_atomic_research.py
+python3 tests/test_postgres_soak_report.py
+python3 tests/test_two_runner_network_probe.py
+python3 tests/test_two_runner_postgres_e2e.py
+python3 tests/test_two_runner_postgres_load.py
 python3 tests/test_replay_clock_faults.py
 python3 tests/test_replay_rng_faults.py
 python3 tests/test_proxy.py
