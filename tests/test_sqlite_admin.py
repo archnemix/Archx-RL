@@ -1,0 +1,77 @@
+"""Synthetic subprocess lifecycle of the experimental offline SQLite CLI."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'demo'))
+from engine import policy
+from replay import SQLiteReplay
+from signal_validation import synthetic_signal
+from sqlite_engine import SQLiteEngine
+
+SECRET = b'synthetic-admin-cli-secret-at-least-32-bytes'
+PEER = '192.0.2.78'
+BODY = {'signals': {'machine_id': synthetic_signal('machine_id', 'admin-cli')}}
+
+
+class SQLiteAdminTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.anchor_dir = self.root / 'anchor'
+        self.anchor_dir.mkdir(mode=0o700)
+        self.source, self.backup = self.root / 'db', self.root / 'backup'
+        self.destination, self.anchor = self.root / 'restored', self.anchor_dir / 'anchor'
+        self.old_path, self.new_path = self.root / 'old.json', self.root / 'new.json'
+        self.old_path.write_text(json.dumps({'max_requests': 3, 'history_seconds': 60}))
+        self.new_path.write_text(json.dumps({'max_requests': 2, 'history_seconds': 60}))
+        self.old = policy(override={'max_requests': 3, 'history_seconds': 60})
+        self.new = policy(override={'max_requests': 2, 'history_seconds': 60})
+        self.engine = SQLiteEngine(self.source, self.old, SECRET, open_mode='create-new')
+
+    def call(self, config, action, *args, offline=True, secret=SECRET):
+        env = dict(os.environ, ARCHX_DEMO_SECRET=secret.decode())
+        cmd = [sys.executable, str(ROOT / 'demo/sqlite_admin.py')]
+        if offline: cmd.append('--confirm-offline')
+        cmd += ['--config', str(config), action, *map(str, args)]
+        result = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=20)
+        self.assertNotIn(secret.decode(), result.stdout + result.stderr)
+        self.assertNotIn(str(self.root), result.stdout + result.stderr)
+        return result.returncode
+
+    def test_policy_freeze_restore_restart_rollback_and_stale_refusal(self):
+        self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
+        replay = SQLiteReplay(self.engine, initialize=True)
+        pending, used = replay.issue(PEER), replay.issue(PEER)
+        self.assertTrue(replay.consume(used, PEER))
+        self.assertNotEqual(self.call(self.old_path, 'policy', '--db', self.source, '--target-config', self.new_path, offline=False), 0)
+        self.assertNotEqual(self.call(self.old_path, 'policy', '--db', self.source, '--target-config', self.new_path, secret=b'x'*32), 0)
+        self.assertEqual(self.call(self.old_path, 'policy', '--db', self.source, '--target-config', self.new_path), 0)
+        with self.assertRaises(ValueError): SQLiteEngine(self.source, self.old, SECRET)
+        self.assertEqual(self.call(self.new_path, 'freeze', '--db', self.source, '--backup', self.backup, '--anchor', self.anchor), 0)
+        self.assertNotEqual(self.call(self.old_path, 'restore', '--backup', self.backup, '--anchor', self.anchor, '--destination', self.destination), 0)
+        self.assertFalse(self.destination.exists())
+        self.assertEqual(self.call(self.new_path, 'restore', '--backup', self.backup, '--anchor', self.anchor, '--destination', self.destination), 0)
+        self.assertEqual(self.call(self.new_path, 'resume', '--db', self.destination, '--anchor', self.anchor), 0)
+        restored = SQLiteEngine(self.destination, self.new, SECRET)
+        replay = SQLiteReplay(restored)
+        self.assertFalse(replay.consume(used, PEER))
+        self.assertTrue(replay.consume(pending, PEER))
+        self.assertEqual(restored.check(BODY, PEER)['decision'], 'allow')
+        self.assertNotEqual(self.call(self.new_path, 'policy', '--db', self.destination, '--target-config', self.old_path), 0)
+        self.assertEqual(self.call(self.new_path, 'policy', '--db', self.destination, '--target-config', self.old_path, '--allow-weakening'), 0)
+        rolled = SQLiteEngine(self.destination, self.old, SECRET)
+        self.assertFalse(SQLiteReplay(rolled).consume(pending, PEER))
+        self.assertEqual(rolled.check(BODY, PEER)['decision'], 'allow')
+        self.assertEqual(rolled.check(BODY, PEER)['decision'], 'rate_limited')
+        self.assertNotEqual(self.call(self.new_path, 'restore', '--backup', self.backup, '--anchor', self.anchor, '--destination', self.root / 'stale'), 0)
+        self.assertFalse((self.root / 'stale').exists())
+
+
+if __name__ == '__main__': unittest.main(verbosity=2)

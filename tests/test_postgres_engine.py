@@ -1,0 +1,343 @@
+"""Synthetic tests for the experimental shared policy/replay adapter.
+
+Real database tests require an explicitly enabled disposable fixture. Never
+point them at a real database: the tests delete and modify fixture state.
+"""
+import os
+import multiprocessing
+import json
+import http.client
+import socket
+import subprocess
+import random
+import time
+import contextlib
+import io
+import sqlite3
+import sys
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'demo'))
+from engine import Engine, policy
+from postgres_engine import PostgresEngine, PostgresReplay, initialize
+from replay import ReplayUnavailable, SQLiteReplay
+from service import RequestService
+from signal_validation import synthetic_signal
+from sqlite_engine import SQLiteEngine
+
+SECRET = b'synthetic-postgres-adapter-key-at-least-32-bytes'
+SETTINGS = policy(override={'max_requests': 5, 'history_seconds': 60})
+BODY = {'signals': {'machine_id': synthetic_signal('machine_id', 'postgres-adapter')}}
+PEER = '192.0.2.17'
+
+
+def connect():
+    if os.environ.get('ARCHX_ENABLE_POSTGRES_ENGINE') != '1':
+        raise RuntimeError('isolated fixture opt-in required')
+    import psycopg
+    socket = os.environ.get('ARCHX_TEST_POSTGRES_SOCKET')
+    if socket:
+        # Optional local, temporary Unix-socket fixture for development.
+        if not os.path.isabs(socket): raise ValueError('absolute fixture socket required')
+        return psycopg.connect(host=socket, dbname='postgres', user='postgres', connect_timeout=3)
+    port = int(os.environ.get('ARCHX_TEST_POSTGRES_PORT', '5432'))
+    if not 1024 <= port <= 65535: raise ValueError('invalid fixture port')
+    return psycopg.connect(host='127.0.0.1', port=port, user='archx_test',
+                           password='synthetic-test-only', dbname='archx_test', connect_timeout=3)
+
+
+def process_check(barrier, queue):
+    engine = PostgresEngine(connect, SETTINGS, SECRET)
+    barrier.wait(20)
+    queue.put(engine.check(BODY, PEER)['decision'])
+
+
+def http_node(queue):
+    from http.server import ThreadingHTTPServer
+    from server import Handler
+    engine = PostgresEngine(connect, SETTINGS, SECRET)
+    http = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    http.engine = engine
+    http.replay = PostgresReplay(engine)
+    http.sealed_key = bytes(range(32))  # public synthetic test key, not a deployment key
+    queue.put(http.server_address[1])
+    http.serve_forever()
+
+
+def http_request(port, path, data=None):
+    connection = http.client.HTTPConnection('127.0.0.1', port, timeout=10)
+    try:
+        if data is None:
+            connection.request('GET', path)
+        else:
+            connection.request('POST', path, json.dumps(data), {'Content-Type': 'application/json'})
+        response = connection.getresponse()
+        return response.status, json.loads(response.read())
+    finally:
+        connection.close()
+
+
+class OfflineTests(unittest.TestCase):
+    def test_validation_and_connection_errors_are_sanitized(self):
+        def down(): raise RuntimeError('private-marker')
+        with self.assertRaises(ValueError): initialize(down, b'weak', SETTINGS)
+        with self.assertRaises(sqlite3.DatabaseError) as err: initialize(down, SECRET, SETTINGS)
+        self.assertNotIn('private-marker', str(err.exception))
+        with self.assertRaises(sqlite3.DatabaseError) as err: PostgresEngine(down, SETTINGS, SECRET)
+        self.assertNotIn('private-marker', str(err.exception))
+
+
+@unittest.skipUnless(os.environ.get('ARCHX_ENABLE_POSTGRES_ENGINE') == '1', 'isolated PostgreSQL fixture not enabled')
+class DatabaseTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # This schema belongs solely to this disposable test database.
+        with connect() as db: db.execute('DROP SCHEMA IF EXISTS archx_experimental_v1 CASCADE')
+        initialize(connect, SECRET, SETTINGS)
+
+    @classmethod
+    def tearDownClass(cls):
+        with connect() as db: db.execute('DROP SCHEMA IF EXISTS archx_experimental_v1 CASCADE')
+
+    def setUp(self):
+        with connect() as db:
+            db.execute('TRUNCATE archx_experimental_v1.signals, archx_experimental_v1.observations, '
+                       'archx_experimental_v1.windows, archx_experimental_v1.replay_challenges_v1')
+            db.execute('UPDATE archx_experimental_v1.guard SET last_time=NULL')
+        self.engine = PostgresEngine(connect, SETTINGS, SECRET)
+
+    def test_explicit_setup_and_mismatch_do_not_reset(self):
+        self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
+        with self.assertRaises(sqlite3.DatabaseError): initialize(connect, SECRET, SETTINGS)
+        with self.assertRaises(sqlite3.DatabaseError): PostgresEngine(connect, SETTINGS, b'x' * 32)
+        with self.assertRaises(sqlite3.DatabaseError): PostgresEngine(connect, policy(), SECRET)
+        with self.assertRaises(sqlite3.DatabaseError): PostgresEngine(connect, SETTINGS, SECRET, max_entries=100)
+        self.assertEqual(PostgresEngine(connect, SETTINGS, SECRET).check(BODY, PEER)['relation'], 'related')
+        with connect() as db:
+            self.assertEqual(db.execute('SELECT max(count) FROM archx_experimental_v1.windows').fetchone()[0], 2)
+
+    def test_cross_backend_trace_and_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            engines = [Engine(SETTINGS, SECRET), SQLiteEngine(Path(tmp) / 'db', SETTINGS, SECRET, open_mode='create-new'), self.engine]
+            bodies = [BODY, BODY, {'signals': {'machine_id': synthetic_signal('machine_id', 'another')}}, BODY, BODY, BODY]
+            traces = []
+            for engine in engines:
+                trace = []
+                for body in bodies:
+                    value = engine.check(body, PEER)
+                    trace.append((value['decision'], value['relation'], value.get('matched_signals')))
+                traces.append(trace)
+            self.assertEqual(traces[0], traces[1])
+            self.assertEqual(traces[1], traces[2])
+        self.assertEqual(PostgresEngine(connect, SETTINGS, SECRET).check(BODY, PEER)['decision'], 'rate_limited')
+
+    def test_seeded_cross_backend_policy_trace(self):
+        randomizer = random.Random(713)
+        with tempfile.TemporaryDirectory() as tmp:
+            engines = [Engine(SETTINGS, SECRET), SQLiteEngine(Path(tmp) / 'db', SETTINGS, SECRET, open_mode='create-new'), self.engine]
+            for _ in range(120):
+                peer = '192.0.2.' + str(1 + randomizer.randrange(12))
+                signal = synthetic_signal('machine_id', 'seeded-' + str(randomizer.randrange(16)))
+                body = {'signals': {'machine_id': signal}}
+                decisions = []
+                for engine in engines:
+                    value = engine.check(body, peer)
+                    decisions.append((value['decision'], value['relation'], value.get('matched_signals')))
+                self.assertEqual(decisions[0], decisions[1])
+                self.assertEqual(decisions[1], decisions[2])
+
+    def test_independent_engines_contend_on_same_buckets(self):
+        engines = [PostgresEngine(connect, SETTINGS, SECRET) for _ in range(12)]
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            decisions = list(pool.map(lambda engine: engine.check(BODY, PEER)['decision'], engines))
+        self.assertEqual(decisions.count('allow'), 5)
+        self.assertEqual(decisions.count('rate_limited'), 7)
+        with connect() as db:
+            self.assertEqual([r[0] for r in db.execute('SELECT count FROM archx_experimental_v1.windows ORDER BY count')], [12, 12])
+
+    def test_independent_processes_share_quota(self):
+        ctx = multiprocessing.get_context('spawn')
+        barrier, queue = ctx.Barrier(10), ctx.Queue()
+        processes = [ctx.Process(target=process_check, args=(barrier, queue)) for _ in range(10)]
+        for process in processes: process.start()
+        try:
+            results = [queue.get(timeout=40) for _ in processes]
+            for process in processes:
+                process.join(15)
+                self.assertEqual(process.exitcode, 0)
+        finally:
+            for process in processes:
+                if process.is_alive(): process.terminate(); process.join(10)
+            queue.close(); queue.join_thread()
+        self.assertEqual(results.count('allow'), 5)
+        self.assertEqual(results.count('rate_limited'), 5)
+
+    def test_replay_across_instances_and_single_consumption(self):
+        stores = [PostgresReplay(PostgresEngine(connect, SETTINGS, SECRET)) for _ in range(10)]
+        nonce = stores[0].issue(PEER)
+        self.assertFalse(stores[0].consume(nonce, '192.0.2.18'))
+        with ThreadPoolExecutor(max_workers=10) as pool:
+            results = list(pool.map(lambda store: store.consume(nonce, PEER), stores))
+        self.assertEqual(results.count(True), 1)
+        self.assertEqual(results.count(False), 9)
+
+    def test_service_precharge_and_real_policy(self):
+        services = [RequestService(PostgresEngine(connect, SETTINGS, SECRET)) for _ in range(2)]
+        values = [services[i % 2].check(BODY, PEER)['decision'] for i in range(6)]
+        self.assertEqual(values, ['allow'] * 5 + ['rate_limited'])
+        with connect() as db:
+            counts = sorted(x[0] for x in db.execute('SELECT count FROM archx_experimental_v1.windows'))
+        self.assertEqual(counts, [5, 6])
+
+    def test_two_http_processes_sealed_replay_and_restart(self):
+        from nacl.public import PrivateKey
+        from sealed_payload import seal
+        ctx = multiprocessing.get_context('spawn')
+        queue = ctx.Queue()
+        processes = []
+        def start():
+            process = ctx.Process(target=http_node, args=(queue,))
+            process.start(); processes.append(process)
+            return queue.get(timeout=20)
+        try:
+            first, second = start(), start()
+            status, challenge = http_request(first, '/api/v2/challenge')
+            self.assertEqual(status, 200)
+            body = dict(BODY, nonce=challenge['nonce'])
+            box = seal(body, bytes(PrivateKey(bytes(range(32))).public_key))
+            self.assertEqual(http_request(second, '/api/v2/check', box)[1]['decision'], 'allow')
+            self.assertEqual(http_request(first, '/api/v2/check', box)[1]['reason'], 'replay_rejected')
+            processes[1].terminate(); processes[1].join(10)
+            restarted = start()
+            self.assertEqual(http_request(restarted, '/api/v2/check', box)[1]['reason'], 'replay_rejected')
+        finally:
+            for process in processes:
+                if process.is_alive(): process.terminate()
+                process.join(10)
+            queue.close(); queue.join_thread()
+
+    def test_lock_timeout_fails_closed_then_recovers(self):
+        holder = connect()
+        try:
+            holder.execute('SELECT last_time FROM archx_experimental_v1.guard WHERE id=1 FOR UPDATE')
+            self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'storage_error')
+            with self.assertRaises(ReplayUnavailable): PostgresReplay(self.engine).issue(PEER)
+        finally:
+            holder.rollback(); holder.close()
+        self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
+
+    def test_database_clock_backward_and_missing_guard_fail_closed(self):
+        with connect() as db:
+            db.execute('UPDATE archx_experimental_v1.guard SET last_time=extract(epoch from clock_timestamp())+1000')
+        self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'storage_error')
+        with connect() as db:
+            db.execute('DELETE FROM archx_experimental_v1.guard')
+        self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'storage_error')
+        with connect() as db:
+            db.execute('INSERT INTO archx_experimental_v1.guard(id,last_time) VALUES(1,NULL)')
+        self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
+
+    def test_demo_server_explicit_postgres_selection(self):
+        import server
+        import psycopg
+        class FakeServer:
+            last = None
+            def __init__(self, *args, **kwargs): FakeServer.last = self
+            def serve_forever(self, **kwargs): pass
+            def server_close(self): pass
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'policy.json'
+            config.write_text(json.dumps({'max_requests': 5, 'history_seconds': 60}))
+            args = ['server.py', '--experimental-postgres', '--config', str(config),
+                    '--sealed-private-key', 'synthetic-key']
+            socket = os.environ.get('ARCHX_TEST_POSTGRES_SOCKET')
+            dsn = (f'host={socket} dbname=postgres user=postgres' if socket else
+                   f"host=127.0.0.1 port={int(os.environ.get('ARCHX_TEST_POSTGRES_PORT', '5432'))} "
+                   'dbname=archx_test user=archx_test password=synthetic-test-only')
+            env = {'ARCHX_DEMO_SECRET': SECRET.decode(), 'ARCHX_POSTGRES_DSN': dsn}
+            with patch.object(sys, 'argv', args), patch.dict(os.environ, env), \
+                    patch.object(server, 'BoundedDemoServer', FakeServer), \
+                    patch.object(server, 'read_key', return_value=bytes(range(32))), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                server.main()
+            self.assertEqual(FakeServer.last.storage_mode, 'postgres-experimental')
+            self.assertIsInstance(FakeServer.last.replay, PostgresReplay)
+            self.assertEqual(FakeServer.last.engine.check(BODY, PEER)['decision'], 'allow')
+
+    def test_two_actual_demo_server_processes(self):
+        from nacl.public import PrivateKey
+        from sealed_payload import seal
+        socket_dir = os.environ.get('ARCHX_TEST_POSTGRES_SOCKET')
+        dsn = (f'host={socket_dir} dbname=postgres user=postgres' if socket_dir else
+               f"host=127.0.0.1 port={int(os.environ.get('ARCHX_TEST_POSTGRES_PORT', '5432'))} "
+               'dbname=archx_test user=archx_test password=synthetic-test-only')
+        env = dict(os.environ, ARCHX_POSTGRES_DSN=dsn, ARCHX_DEMO_SECRET=SECRET.decode())
+        processes = []
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / 'policy.json'
+            config.write_text(json.dumps({'max_requests': 5, 'history_seconds': 60}))
+            key = root / 'key'
+            key.write_text(bytes(range(32)).hex()); key.chmod(0o600)
+            def start():
+                with socket.socket() as reservation:
+                    reservation.bind(('127.0.0.1', 0))
+                    port = reservation.getsockname()[1]
+                proc = subprocess.Popen([sys.executable, str(ROOT / 'demo/server.py'),
+                                         '--host', '127.0.0.1', '--port', str(port),
+                                         '--experimental-postgres', '--config', str(config),
+                                         '--sealed-private-key', str(key)], env=env,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                processes.append(proc)
+                deadline = time.monotonic() + 20
+                while time.monotonic() < deadline:
+                    if proc.poll() is not None: self.fail('synthetic demo server exited during startup')
+                    try:
+                        if http_request(port, '/api/v2/config')[0] == 200: return port
+                    except (OSError, http.client.HTTPException): pass
+                    time.sleep(.05)
+                self.fail('synthetic demo server did not become ready')
+            try:
+                first, second = start(), start()
+                status, challenge = http_request(first, '/api/v2/challenge')
+                self.assertEqual(status, 200)
+                body = dict(BODY, nonce=challenge['nonce'])
+                box = seal(body, bytes(PrivateKey(bytes(range(32))).public_key))
+                self.assertEqual(http_request(second, '/api/v2/check', box)[1]['decision'], 'allow')
+                processes[1].terminate(); processes[1].wait(10)
+                restarted = start()
+                self.assertEqual(http_request(restarted, '/api/v2/check', box)[1]['reason'], 'replay_rejected')
+            finally:
+                for proc in processes:
+                    if proc.poll() is None: proc.terminate()
+                    try: proc.wait(10)
+                    except subprocess.TimeoutExpired: proc.kill(); proc.wait(10)
+
+    def test_autocommit_and_preexisting_transaction_are_rejected(self):
+        def autocommit():
+            connection = connect()
+            connection.autocommit = True
+            return connection
+        def active_transaction():
+            connection = connect()
+            connection.execute('SELECT 1')
+            return connection
+        for factory in (autocommit, active_transaction):
+            with self.subTest(factory=factory), self.assertRaises(sqlite3.DatabaseError):
+                PostgresEngine(factory, SETTINGS, SECRET)
+        self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
+
+    def test_disconnected_factory_returns_storage_error(self):
+        def down(): raise RuntimeError('private-marker')
+        self.engine._factory = down
+        self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'storage_error')
+        with self.assertRaises(ReplayUnavailable) as err: PostgresReplay(self.engine).issue(PEER)
+        self.assertNotIn('private-marker', str(err.exception))
+
+
+if __name__ == '__main__': unittest.main(verbosity=2)
