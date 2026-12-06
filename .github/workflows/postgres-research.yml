@@ -8,6 +8,7 @@ on:
       - 'demo/postgres_engine.py'
       - 'demo/server.py'
       - 'tools/postgres_service_soak.py'
+      - 'tools/postgres_saturation.py'
       - 'tests/test_postgres_engine.py'
       - 'tests/test_postgres_atomic_research.py'
       - 'tests/postgres_history_model.py'
@@ -19,6 +20,7 @@ on:
       - 'demo/postgres_engine.py'
       - 'demo/server.py'
       - 'tools/postgres_service_soak.py'
+      - 'tools/postgres_saturation.py'
       - 'tests/test_postgres_engine.py'
       - 'tests/test_postgres_atomic_research.py'
       - 'tests/postgres_history_model.py'
@@ -64,3 +66,8 @@ jobs:
           ARCHX_ENABLE_POSTGRES_ENGINE: '1'
           ARCHX_TEST_POSTGRES_PORT: '5432'
         run: python tools/postgres_service_soak.py --seconds 15 --rate 52
+      - name: Saturation and bounded recovery simulation
+        env:
+          ARCHX_ENABLE_POSTGRES_ENGINE: '1'
+          ARCHX_TEST_POSTGRES_PORT: '5432'
+        run: python tools/postgres_saturation.py
