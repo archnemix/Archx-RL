@@ -357,6 +357,19 @@ class DatabaseTests(unittest.TestCase):
             holder.rollback(); holder.close()
         self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
 
+    def test_cluster_identity_mismatch_fails_closed_without_repair(self):
+        for marker, value in (('cluster_system', '0'), ('cluster_timeline', '00000000')):
+            with self.subTest(marker=marker):
+                with connect() as db:
+                    original = db.execute('SELECT value FROM archx_experimental_v1.meta WHERE name=%s', (marker,)).fetchone()[0]
+                    db.execute('UPDATE archx_experimental_v1.meta SET value=%s WHERE name=%s', (value, marker))
+                self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'storage_error')
+                with self.assertRaises(sqlite3.DatabaseError): PostgresEngine(connect, SETTINGS, SECRET)
+                with connect() as db:
+                    self.assertEqual(db.execute('SELECT value FROM archx_experimental_v1.meta WHERE name=%s', (marker,)).fetchone()[0], value)
+                    db.execute('UPDATE archx_experimental_v1.meta SET value=%s WHERE name=%s', (original, marker))
+        self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
+
     def test_database_clock_backward_and_missing_guard_fail_closed(self):
         with connect() as db:
             db.execute('UPDATE archx_experimental_v1.guard SET last_time=extract(epoch from clock_timestamp())+1000')

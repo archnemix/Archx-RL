@@ -1,10 +1,12 @@
 """Opt-in local physical PostgreSQL async failover NEGATIVE test.
 
-Runs two disposable PostgreSQL servers on one host and no network. It shows
-stale-standby promotion can resurrect a nonce and lose quota; it is not a fix,
-real multi-host partition, fencing mechanism, or production release evidence.
+Runs two disposable PostgreSQL servers on one host and no network. It checks
+that ordinary stale promotion is rejected, and that rewriting the database-side
+marker can resurrect a nonce and lose quota. It is not an independent fence,
+real multi-host partition, or production release evidence.
 """
 import os
+import sqlite3
 from pathlib import Path
 import subprocess
 import sys
@@ -15,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'demo'))
 from engine import policy
 from postgres_engine import PostgresEngine, PostgresReplay, initialize
+from replay import ReplayUnavailable
 from signal_validation import synthetic_signal
 
 SECRET = b'synthetic-failover-secret-at-least-32-bytes'
@@ -25,7 +28,7 @@ PEER = '192.0.2.83'
 
 @unittest.skipUnless(os.environ.get('ARCHX_ENABLE_PG_FAILOVER') == '1', 'disposable PostgreSQL failover fixture not enabled')
 class PhysicalFailoverTests(unittest.TestCase):
-    def test_negative_stale_physical_standby_promotion(self):
+    def test_stale_promotion_fails_closed_unless_operator_bypasses_fence(self):
         import psycopg
         binary = Path(os.environ['ARCHX_PG_BIN'])
         with tempfile.TemporaryDirectory(prefix='archx-failover-') as directory:
@@ -68,12 +71,25 @@ class PhysicalFailoverTests(unittest.TestCase):
                 self.assertTrue(PostgresReplay(engine).consume(nonce, PEER))
                 for _ in range(5): self.assertEqual(engine.check(BODY, PEER)['decision'], 'allow')
                 stop(primary)
+                start(primary, psock)
+                self.assertEqual(engine.check(BODY, PEER)['decision'], 'rate_limited')
+                self.assertFalse(PostgresReplay(engine).consume(nonce, PEER))
+                stop(primary)
                 start(replica, rsock)
                 command('pg_ctl', '-D', replica, '-w', 'promote')
                 with replica_connect() as db:
                     self.assertFalse(db.execute('SELECT pg_is_in_recovery()').fetchone()[0])
+                # Ordinary promotion changes the timeline and must fail closed
+                # both for existing clients and a newly started instance.
+                engine._factory = replica_connect
+                self.assertEqual(engine.check(BODY, PEER)['decision'], 'storage_error')
+                with self.assertRaises(ReplayUnavailable): PostgresReplay(engine).consume(nonce, PEER)
+                with self.assertRaises(sqlite3.DatabaseError): PostgresEngine(replica_connect, SETTINGS, SECRET)
+                # Negative evidence: a dishonest operator can rewrite the
+                # database-side marker; it is not an independent leader fence.
+                with replica_connect() as db:
+                    db.execute("UPDATE archx_experimental_v1.meta SET value=substring(pg_walfile_name(pg_current_wal_lsn()),1,8) WHERE name='cluster_timeline'")
                 promoted = PostgresEngine(replica_connect, SETTINGS, SECRET)
-                # This undesirable behavior is intentional negative evidence.
                 self.assertTrue(PostgresReplay(promoted).consume(nonce, PEER))
                 self.assertEqual(promoted.check(BODY, PEER)['decision'], 'allow')
             finally:

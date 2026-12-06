@@ -54,6 +54,23 @@ def _settings(secret, settings, max_entries, ttl, capacity, per_peer):
     return checks
 
 
+def _database_identity(con):
+    """Recognize one PostgreSQL cluster and its current primary timeline.
+
+    This blocks ordinary standby promotion, not stale same-timeline restore,
+    unfenced duplicate primaries or malicious modification of the metadata.
+    """
+    if con.execute('SELECT pg_is_in_recovery()').fetchone() != (False,):
+        raise sqlite3.DatabaseError('Experimental PostgreSQL primary required')
+    system = con.execute('SELECT system_identifier::text FROM pg_control_system()').fetchone()[0]
+    walfile = con.execute('SELECT pg_walfile_name(pg_current_wal_lsn())').fetchone()[0]
+    if (type(system) is not str or not system.isascii() or not system.isdecimal() or
+            not 1 <= len(system) <= 24 or type(walfile) is not str or len(walfile) != 24 or
+            any(c not in '0123456789ABCDEF' for c in walfile)):
+        raise sqlite3.DatabaseError('Experimental PostgreSQL identity unavailable')
+    return system, walfile[:8]
+
+
 def _new_generation(previous=None):
     value = secrets.token_hex(32)
     if (type(value) is not str or len(value) != 64 or
@@ -76,6 +93,8 @@ def initialize(connect, secret, settings, *, max_entries=10000, ttl=120, capacit
         if getattr(con, 'autocommit', None) is not False or getattr(getattr(con, 'info', None), 'transaction_status', None) != 0:
             raise ValueError('A fresh transactional connection is required')
         con.execute("SET LOCAL synchronous_commit = 'on'")
+        system, timeline = _database_identity(con)
+        checks.update(cluster_system=system, cluster_timeline=timeline)
         con.execute('CREATE SCHEMA ' + _SCHEMA)
         con.execute('SET LOCAL search_path TO ' + _SCHEMA)
         for statement in _DDL:
@@ -165,6 +184,7 @@ class PostgresEngine(Engine):
         if not callable(connect): raise ValueError('Connection factory required')
         self._checks = _settings(secret, settings, max_entries, ttl, capacity, per_peer)
         self._generation = None
+        self._identity = None
         self._factory = connect
         self._local = threading.local()
         Engine.__init__(self, settings=copy.deepcopy(settings), secret=secret, geo=geo,
@@ -212,12 +232,15 @@ class PostgresEngine(Engine):
             raise sqlite3.DatabaseError('Experimental PostgreSQL metadata mismatch') from None
         metadata = dict(con.execute('SELECT name,value FROM meta').fetchall())
         generation = metadata.pop('generation', None)
+        recorded_identity = (metadata.pop('cluster_system', None), metadata.pop('cluster_timeline', None))
+        identity = _database_identity(con)
         if (self.clock is not self._clock_ref or type(generation) is not str or len(generation) != 64 or
                 any(c not in '0123456789abcdef' for c in generation) or
                 (self._generation is not None and generation != self._generation) or
+                (self._identity is not None and identity != self._identity) or identity != recorded_identity or
                 current != self._checks or metadata != self._checks):
-            raise sqlite3.DatabaseError('Experimental PostgreSQL metadata mismatch')
-        self._generation = generation
+            raise sqlite3.DatabaseError('Experimental PostgreSQL metadata or primary timeline mismatch')
+        self._generation, self._identity = generation, identity
         now = con.execute('SELECT EXTRACT(EPOCH FROM clock_timestamp())::double precision').fetchone()[0]
         last = guard[0]
         if (type(now) is not float or not math.isfinite(now) or now <= 0 or
@@ -260,7 +283,9 @@ def switch_policy(engine, target, *, allow_weakening=False):
             raise sqlite3.DatabaseError('Experimental PostgreSQL policy metadata missing')
         if con.execute('UPDATE meta SET value=? WHERE name=?', (generation, 'generation')).rowcount != 1:
             raise sqlite3.DatabaseError('Experimental PostgreSQL generation missing')
-        if dict(con.execute('SELECT name,value FROM meta').fetchall()) != dict(updated, generation=generation):
+        expected = dict(updated, generation=generation, cluster_system=engine._identity[0],
+                        cluster_timeline=engine._identity[1])
+        if dict(con.execute('SELECT name,value FROM meta').fetchall()) != expected:
             raise sqlite3.DatabaseError('Experimental PostgreSQL metadata mismatch')
         con.commit()
     except BaseException:

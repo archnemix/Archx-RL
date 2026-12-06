@@ -75,5 +75,5 @@ jobs:
           ARCHX_ENABLE_POSTGRES_ENGINE: '1'
           ARCHX_TEST_POSTGRES_PORT: '5432'
         run: python tools/postgres_saturation.py
-      - name: Negative physical stale-standby promotion test
+      - name: Physical stale-promotion rejection and unsafe-marker-bypass test
         run: ARCHX_ENABLE_PG_FAILOVER=1 ARCHX_PG_BIN="$(pg_config --bindir)" python tests/test_postgres_failover.py
