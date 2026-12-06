@@ -16,6 +16,7 @@ import io
 import sqlite3
 import sys
 import tempfile
+import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -174,6 +175,51 @@ class DatabaseTests(unittest.TestCase):
             queue.close(); queue.join_thread()
         self.assertEqual(results.count('allow'), 5)
         self.assertEqual(results.count('rate_limited'), 5)
+
+    def test_concurrent_policy_history_has_sequential_explanation(self):
+        import ipaddress
+        from itertools import permutations
+        # Warm three charges, then race overlapping IP and device buckets. The
+        # independent counter model charges all buckets even when limited.
+        warm_peer = '192.0.2.41'
+        values = [synthetic_signal('machine_id', 'history-' + str(i)) for i in range(3)]
+        for _ in range(3):
+            self.assertEqual(self.engine.check({'signals': {'machine_id': values[0]}}, warm_peer)['decision'], 'allow')
+        calls = [(warm_peer, values[0]), (warm_peer, values[1]),
+                 ('192.0.2.42', values[0]), ('192.0.2.42', values[2]),
+                 ('192.0.2.43', values[1]), ('192.0.2.43', values[2])]
+        barrier = threading.Barrier(len(calls))
+        def invoke(call):
+            peer, value = call
+            barrier.wait(10)
+            before = time.monotonic_ns()
+            decision = self.engine.check({'signals': {'machine_id': value}}, peer)['decision']
+            return before, time.monotonic_ns(), decision
+        with ThreadPoolExecutor(max_workers=len(calls)) as pool:
+            events = list(pool.map(invoke, calls))
+        with connect() as db:
+            rows = dict(db.execute('SELECT key,count FROM archx_experimental_v1.windows').fetchall())
+        actual = {}
+        for peer in set(p for p, _ in calls):
+            actual[('ip', peer)] = rows.get(self.engine.ip_key(ipaddress.ip_address(peer)), 0)
+        for value in values:
+            actual[('device', value)] = rows.get(self.engine.token('machine_id', value), 0)
+        initial = {('ip', warm_peer): 3, ('device', values[0]): 3}
+        def valid(order):
+            position = {index: i for i, index in enumerate(order)}
+            for i, (start, end, _) in enumerate(events):
+                for j, (other_start, _, _) in enumerate(events):
+                    if i != j and end < other_start and position[i] > position[j]: return False
+            state = dict(initial)
+            for index in order:
+                peer, value = calls[index]
+                keys = (('ip', peer), ('device', value))
+                for key in keys: state[key] = state.get(key, 0) + 1
+                decision = 'rate_limited' if any(state[key] > 5 for key in keys) else 'allow'
+                if decision != events[index][2]: return False
+            return all(state.get(key, 0) == count for key, count in actual.items())
+        self.assertTrue(any(valid(order) for order in permutations(range(len(calls)))),
+                        'concurrent results did not match any real-time-compatible counter history')
 
     def test_policy_migration_restart_rollback_and_stale_workers(self):
         tightened = policy(override={'max_requests': 2, 'history_seconds': 60})
