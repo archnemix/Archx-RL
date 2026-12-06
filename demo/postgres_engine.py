@@ -7,6 +7,7 @@ or distributed business-operation transaction. See Docs/Research/PostgreSQL-Engi
 """
 import copy
 import math
+import secrets
 import sqlite3
 import threading
 import time
@@ -53,6 +54,14 @@ def _settings(secret, settings, max_entries, ttl, capacity, per_peer):
     return checks
 
 
+def _new_generation(previous=None):
+    value = secrets.token_hex(32)
+    if (type(value) is not str or len(value) != 64 or
+            any(c not in '0123456789abcdef' for c in value) or value == previous):
+        raise ValueError('Fresh policy generation unavailable')
+    return value
+
+
 def initialize(connect, secret, settings, *, max_entries=10000, ttl=120, capacity=10000, per_peer=5):
     """Explicitly create a fresh dedicated schema; never repair or overwrite one.
 
@@ -60,6 +69,7 @@ def initialize(connect, secret, settings, *, max_entries=10000, ttl=120, capacit
     A failed commit is ambiguous: inspect out-of-band before trying again.
     """
     checks = _settings(secret, settings, max_entries, ttl, capacity, per_peer)
+    checks['generation'] = _new_generation()
     con = None
     try:
         con = connect()
@@ -154,11 +164,13 @@ class PostgresEngine(Engine):
                  capacity=10000, per_peer=5, geo=None, metrics=None):
         if not callable(connect): raise ValueError('Connection factory required')
         self._checks = _settings(secret, settings, max_entries, ttl, capacity, per_peer)
+        self._generation = None
         self._factory = connect
         self._local = threading.local()
         Engine.__init__(self, settings=copy.deepcopy(settings), secret=secret, geo=geo,
                         max_entries=max_entries, metrics=metrics,
                         clock=lambda: getattr(self._local, 'now', time.time()))
+        self._clock_ref = self.clock
         self.ttl, self.replay_capacity, self.replay_per_peer = ttl, capacity, per_peer
         # Opening never provisions, repairs or changes state.
         con = self.connect()
@@ -198,8 +210,14 @@ class PostgresEngine(Engine):
                                 self.replay_capacity, self.replay_per_peer)
         except (ValueError, TypeError, KeyError):
             raise sqlite3.DatabaseError('Experimental PostgreSQL metadata mismatch') from None
-        if current != self._checks or dict(con.execute('SELECT name,value FROM meta').fetchall()) != self._checks:
+        metadata = dict(con.execute('SELECT name,value FROM meta').fetchall())
+        generation = metadata.pop('generation', None)
+        if (self.clock is not self._clock_ref or type(generation) is not str or len(generation) != 64 or
+                any(c not in '0123456789abcdef' for c in generation) or
+                (self._generation is not None and generation != self._generation) or
+                current != self._checks or metadata != self._checks):
             raise sqlite3.DatabaseError('Experimental PostgreSQL metadata mismatch')
+        self._generation = generation
         now = con.execute('SELECT EXTRACT(EPOCH FROM clock_timestamp())::double precision').fetchone()[0]
         last = guard[0]
         if (type(now) is not float or not math.isfinite(now) or now <= 0 or
@@ -207,6 +225,49 @@ class PostgresEngine(Engine):
             raise sqlite3.DatabaseError('Experimental PostgreSQL clock unavailable')
         con.execute('UPDATE guard SET last_time=? WHERE id=?', (now, 1))
         self._local.now = now
+
+
+def switch_policy(engine, target, *, allow_weakening=False):
+    """Offline threshold migration without deleting quota, history or replay.
+
+    All nodes must be stopped and drained for the rollout. Only the same narrow
+    threshold fields as SQLite's prototype migration may change. Rollback to a
+    weaker threshold requires explicit authorization and does not restore an old
+    database. A commit error is ambiguous; keep all nodes stopped and inspect.
+    """
+    from policy_migration import _MUTABLE, _validated
+    if type(engine) is not PostgresEngine or type(allow_weakening) is not bool:
+        raise ValueError('PostgreSQL engine and explicit boolean authorization required')
+    old, new = _validated(engine.settings), _validated(target)
+    if any(old.get(k) != new.get(k) for k in (set(old) | set(new)) - _MUTABLE):
+        raise ValueError('Only supported threshold changes are allowed')
+    if not allow_weakening:
+        if new['max_requests'] > old['max_requests']:
+            raise ValueError('Default quota cannot increase')
+        for key in ('ip_max_requests', 'device_max_requests'):
+            if new.get(key, new['max_requests']) > old.get(key, old['max_requests']):
+                raise ValueError('Effective quota cannot increase')
+        if 'ip_challenge_after' in old and ('ip_challenge_after' not in new or
+                                           new['ip_challenge_after'] > old['ip_challenge_after']):
+            raise ValueError('IP challenge cannot be weakened')
+    updated = _settings(engine.secret, new, engine.max_entries, engine.ttl,
+                        engine.replay_capacity, engine.replay_per_peer)
+    con = engine.connect()
+    try:
+        engine._begin_writer(con)
+        generation = _new_generation(engine._generation)
+        if con.execute('UPDATE meta SET value=? WHERE name=?', (updated['policy_check'], 'policy_check')).rowcount != 1:
+            raise sqlite3.DatabaseError('Experimental PostgreSQL policy metadata missing')
+        if con.execute('UPDATE meta SET value=? WHERE name=?', (generation, 'generation')).rowcount != 1:
+            raise sqlite3.DatabaseError('Experimental PostgreSQL generation missing')
+        if dict(con.execute('SELECT name,value FROM meta').fetchall()) != dict(updated, generation=generation):
+            raise sqlite3.DatabaseError('Experimental PostgreSQL metadata mismatch')
+        con.commit()
+    except BaseException:
+        con.rollback()
+        raise
+    finally:
+        con.close()
 
 
 class PostgresReplay(SQLiteReplay):
@@ -220,5 +281,8 @@ class PostgresReplay(SQLiteReplay):
 
     def _begin_writer(self, con):
         self.engine._begin_writer(con)
-        if self.secret != self.engine.secret:
-            raise sqlite3.DatabaseError('Experimental PostgreSQL secret changed')
+        if (self.secret != self.engine.secret or self.clock is not self.engine._clock_ref or
+                type(self.ttl) is not int or self.ttl != self.engine.ttl or
+                type(self.capacity) is not int or self.capacity != self.engine.replay_capacity or
+                type(self.per_peer) is not int or self.per_peer != self.engine.replay_per_peer):
+            raise sqlite3.DatabaseError('Experimental PostgreSQL replay configuration changed')

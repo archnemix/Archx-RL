@@ -4,6 +4,8 @@ on:
   push:
     paths:
       - '.github/workflows/postgres-two-hour-soak.yml'
+      - 'demo/postgres_engine.py'
+      - 'demo/server.py'
       - 'tools/postgres_service_soak.py'
 permissions:
   contents: read

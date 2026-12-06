@@ -24,7 +24,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'demo'))
 from engine import Engine, policy
-from postgres_engine import PostgresEngine, PostgresReplay, initialize
+from postgres_engine import PostgresEngine, PostgresReplay, initialize, switch_policy
 from replay import ReplayUnavailable, SQLiteReplay
 from service import RequestService
 from signal_validation import synthetic_signal
@@ -105,10 +105,8 @@ class DatabaseTests(unittest.TestCase):
         with connect() as db: db.execute('DROP SCHEMA IF EXISTS archx_experimental_v1 CASCADE')
 
     def setUp(self):
-        with connect() as db:
-            db.execute('TRUNCATE archx_experimental_v1.signals, archx_experimental_v1.observations, '
-                       'archx_experimental_v1.windows, archx_experimental_v1.replay_challenges_v1')
-            db.execute('UPDATE archx_experimental_v1.guard SET last_time=NULL')
+        with connect() as db: db.execute('DROP SCHEMA archx_experimental_v1 CASCADE')
+        initialize(connect, SECRET, SETTINGS)
         self.engine = PostgresEngine(connect, SETTINGS, SECRET)
 
     def test_explicit_setup_and_mismatch_do_not_reset(self):
@@ -176,6 +174,54 @@ class DatabaseTests(unittest.TestCase):
             queue.close(); queue.join_thread()
         self.assertEqual(results.count('allow'), 5)
         self.assertEqual(results.count('rate_limited'), 5)
+
+    def test_policy_migration_restart_rollback_and_stale_workers(self):
+        tightened = policy(override={'max_requests': 2, 'history_seconds': 60})
+        stale = PostgresEngine(connect, SETTINGS, SECRET)
+        replay = PostgresReplay(stale)
+        pending, used = replay.issue(PEER), replay.issue(PEER)
+        self.assertTrue(replay.consume(used, PEER))
+        self.assertEqual(stale.check(BODY, PEER)['decision'], 'allow')
+        switch_policy(self.engine, tightened)
+        self.assertEqual(stale.check(BODY, PEER)['decision'], 'storage_error')
+        with self.assertRaises(ReplayUnavailable): replay.consume(pending, PEER)
+        with self.assertRaises(sqlite3.DatabaseError): PostgresEngine(connect, SETTINGS, SECRET)
+        current = PostgresEngine(connect, tightened, SECRET)
+        current_replay = PostgresReplay(current)
+        self.assertFalse(current_replay.consume(used, PEER))
+        self.assertTrue(current_replay.consume(pending, PEER))
+        self.assertEqual(current.check(BODY, PEER)['decision'], 'allow')
+        self.assertEqual(current.check(BODY, PEER)['decision'], 'rate_limited')
+        with self.assertRaises(ValueError): switch_policy(current, SETTINGS)
+        switch_policy(current, SETTINGS, allow_weakening=True)
+        self.assertEqual(current.check(BODY, PEER)['decision'], 'storage_error')
+        self.assertEqual(stale.check(BODY, PEER)['decision'], 'storage_error')
+        restored = PostgresEngine(connect, SETTINGS, SECRET)
+        self.assertFalse(PostgresReplay(restored).consume(pending, PEER))
+        self.assertEqual(restored.check(BODY, PEER)['decision'], 'allow')
+        self.assertEqual(restored.check(BODY, PEER)['decision'], 'allow')
+        self.assertEqual(restored.check(BODY, PEER)['decision'], 'rate_limited')
+
+    def test_policy_migration_entropy_failure_rolls_back(self):
+        tightened = policy(override={'max_requests': 2, 'history_seconds': 60})
+        self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
+        with patch('postgres_engine.secrets.token_hex', return_value='invalid'):
+            with self.assertRaises(ValueError): switch_policy(self.engine, tightened)
+        self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
+        self.assertEqual(PostgresEngine(connect, SETTINGS, SECRET).check(BODY, PEER)['decision'], 'allow')
+        with self.assertRaises(sqlite3.DatabaseError): PostgresEngine(connect, tightened, SECRET)
+
+    def test_runtime_replay_configuration_mutation_fails_closed(self):
+        store = PostgresReplay(self.engine)
+        token = store.issue(PEER)
+        for name, value in (('ttl', 1), ('capacity', 1), ('per_peer', 1), ('clock', lambda: 1)):
+            with self.subTest(name=name), patch.object(store, name, value):
+                with self.assertRaises(ReplayUnavailable): store.consume(token, PEER)
+        with patch.object(self.engine, 'clock', lambda: 1):
+            self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'storage_error')
+            with self.assertRaises(ReplayUnavailable): store.consume(token, PEER)
+        self.assertTrue(store.consume(token, PEER))
+        self.assertFalse(store.consume(token, PEER))
 
     def test_replay_across_instances_and_single_consumption(self):
         stores = [PostgresReplay(PostgresEngine(connect, SETTINGS, SECRET)) for _ in range(10)]
@@ -317,6 +363,56 @@ class DatabaseTests(unittest.TestCase):
                     if proc.poll() is None: proc.terminate()
                     try: proc.wait(10)
                     except subprocess.TimeoutExpired: proc.kill(); proc.wait(10)
+
+    def test_negative_stale_database_can_resurrect_replay_and_lose_quota(self):
+        # Deliberately model an unfenced stale restore; a transaction lock alone
+        # cannot establish freshness or prevent resurrection after failover.
+        replay = PostgresReplay(self.engine)
+        nonce = replay.issue(PEER)
+        with connect() as db:
+            saved = db.execute('SELECT token,peer,expires FROM archx_experimental_v1.replay_challenges_v1').fetchall()
+        self.assertTrue(replay.consume(nonce, PEER))
+        for _ in range(5): self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
+        with connect() as db:
+            db.execute('DELETE FROM archx_experimental_v1.windows')
+            with db.cursor() as cur:
+                cur.executemany('INSERT INTO archx_experimental_v1.replay_challenges_v1 VALUES(%s,%s,%s)', saved)
+        self.assertTrue(replay.consume(nonce, PEER))
+        self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
+
+    def test_lost_commit_response_fails_closed_but_can_charge(self):
+        class LostResponse:
+            def __init__(self): self.connection = connect()
+            def __getattr__(self, name): return getattr(self.connection, name)
+            def commit(self):
+                self.connection.commit()
+                raise ConnectionError('synthetic lost commit response')
+        self.engine._factory = LostResponse
+        self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'storage_error')
+        self.engine._factory = connect
+        with connect() as db:
+            counts = sorted(row[0] for row in db.execute('SELECT count FROM archx_experimental_v1.windows'))
+        self.assertEqual(counts, [1, 1])
+        # This backend has no idempotency receipt; a retry charges a second time.
+        self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
+        with connect() as db:
+            counts = sorted(row[0] for row in db.execute('SELECT count FROM archx_experimental_v1.windows'))
+        self.assertEqual(counts, [2, 2])
+
+    @unittest.skipIf(os.environ.get('ARCHX_TEST_POSTGRES_SOCKET'), 'wire proxy requires loopback TCP fixture')
+    def test_actual_lost_commit_response_fails_closed(self):
+        from postgres_commit_drop_proxy import CommitDropProxy
+        import psycopg
+        port = int(os.environ.get('ARCHX_TEST_POSTGRES_PORT', '5432'))
+        with CommitDropProxy(port) as proxy:
+            self.engine._factory = lambda: psycopg.connect(
+                host='127.0.0.1', port=proxy.port, user='archx_test',
+                password='synthetic-test-only', dbname='archx_test', sslmode='disable', connect_timeout=3)
+            self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'storage_error')
+        self.engine._factory = connect
+        with connect() as db:
+            counts = sorted(row[0] for row in db.execute('SELECT count FROM archx_experimental_v1.windows'))
+        self.assertEqual(counts, [1, 1])
 
     def test_autocommit_and_preexisting_transaction_are_rejected(self):
         def autocommit():
