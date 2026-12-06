@@ -11,7 +11,7 @@ permissions:
   contents: read
 concurrency:
   group: postgres-two-hour-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   synthetic-soak:
     runs-on: ubuntu-24.04
