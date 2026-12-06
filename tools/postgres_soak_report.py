@@ -9,6 +9,7 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 
 _DECISIONS = ('allow', 'rate_limited', 'storage_error', 'capacity_exceeded', 'unexpected', 'transport_error', 'overload')
 _OUTCOMES = ('allow', 'rate_limited', 'storage_error', 'capacity_exceeded', 'unexpected', 'transport_error', 'timeout')
@@ -66,6 +67,15 @@ def hardware():
                                               capture_output=True, timeout=5).stdout.strip())
     except (OSError, subprocess.SubprocessError):
         postgres = 'unavailable'
+    server = 'unavailable'
+    if os.environ.get('ARCHX_ENABLE_POSTGRES_ENGINE') == '1':
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
+            from test_postgres_engine import connect
+            with connect() as db:
+                server = clean_string(db.execute('SHOW server_version').fetchone()[0])
+        except Exception:
+            pass  # Keep connection details and exception text out of evidence.
     try:
         affinity = len(os.sched_getaffinity(0))
     except (AttributeError, OSError):
@@ -73,7 +83,8 @@ def hardware():
     return {'cpu_model': cpu, 'logical_cpus': os.cpu_count(), 'affinity_cpus': affinity,
             'memory_kib': memory_kib, 'disk_total_bytes': shutil.disk_usage('.').total,
             'os': os_name, 'architecture': clean_string(platform.machine()),
-            'python': clean_string(platform.python_version()), 'postgres_client': postgres}
+            'python': clean_string(platform.python_version()), 'postgres_client': postgres,
+            'postgres_server': server}
 
 
 def sanitize_result(raw):
@@ -102,7 +113,7 @@ def sanitize_result(raw):
 
 
 def sanitize_hardware(raw):
-    text = ('cpu_model', 'os', 'architecture', 'python', 'postgres_client')
+    text = ('cpu_model', 'os', 'architecture', 'python', 'postgres_client', 'postgres_server')
     counts = ('logical_cpus', 'affinity_cpus', 'memory_kib', 'disk_total_bytes')
     out = {k: clean_string(raw.get(k)) for k in text}
     for k in counts:
@@ -121,7 +132,7 @@ def publish(result, host):
         'Measured offered load, not maximum capacity. Two HTTP processes and one PostgreSQL primary share one host; no real multi-host failover, TLS, production traffic or external outage is tested.',
     ]
     if host:
-        lines.append(f"Runner: {host['cpu_model']}; logical CPUs {host['logical_cpus']}; affinity CPUs {host['affinity_cpus']}; memory {host['memory_kib']} KiB; disk total {host['disk_total_bytes']} bytes; {host['os']}; {host['architecture']}; Python {host['python']}; {host['postgres_client']} client tools.")
+        lines.append(f"Runner: {host['cpu_model']}; logical CPUs {host['logical_cpus']}; affinity CPUs {host['affinity_cpus']}; memory {host['memory_kib']} KiB; disk total {host['disk_total_bytes']} bytes; {host['os']}; {host['architecture']}; Python {host['python']}; PostgreSQL server {host['postgres_server']}; {host['postgres_client']} client tools.")
     else:
         lines.append('Actual runner CPU, memory and disk were not recorded in this run.')
     for line in lines:

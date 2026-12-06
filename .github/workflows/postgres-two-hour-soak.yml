@@ -36,6 +36,9 @@ jobs:
           sudo -u postgres psql -v ON_ERROR_STOP=1 -c "CREATE ROLE archx_test LOGIN PASSWORD 'synthetic-test-only'" >/dev/null
           sudo -u postgres createdb -O archx_test archx_test
       - name: Validate evidence reporting and record runner specifications
+        env:
+          ARCHX_ENABLE_POSTGRES_ENGINE: '1'
+          ARCHX_TEST_POSTGRES_PORT: '5432'
         run: |
           python tests/test_postgres_soak_report.py
           python tools/postgres_soak_report.py --capture-hardware "$RUNNER_TEMP/archx-soak-hardware.json"
