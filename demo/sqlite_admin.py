@@ -45,9 +45,20 @@ def main(argv=None):
     resume = sub.add_parser('resume', help='consume anchor and resume exactly one frozen database')
     resume.add_argument('--db', required=True)
     resume.add_argument('--anchor', required=True)
+    backup = sub.add_parser('quarantine-backup', help='create an authenticated snapshot for an eventual full-outage restore')
+    backup.add_argument('--db', required=True)
+    backup.add_argument('--backup', required=True)
+    backup.add_argument('--manifest', required=True)
+    quarantine = sub.add_parser('quarantine-restore', help='wait out all state lifetimes and restore a stale authenticated snapshot')
+    quarantine.add_argument('--backup', required=True)
+    quarantine.add_argument('--manifest', required=True)
+    quarantine.add_argument('--destination', required=True)
+    quarantine.add_argument('--confirm-bounds', action='store_true', help='confirm policy, secret, past state lifetimes, clocks and complete writer fencing as documented')
     args = parser.parse_args(argv)
     if not args.confirm_offline:
         parser.error('all writers must be stopped and drained; explicitly confirm offline maintenance')
+    if args.action == 'quarantine-restore' and not args.confirm_bounds:
+        parser.error('quarantine restore requires explicit confirmation of the documented state bounds and writer fencing')
     secret = os.environ.get('ARCHX_DEMO_SECRET', '').encode()
     if len(secret) < 32:
         parser.error('ARCHX_DEMO_SECRET must contain at least 32 bytes')
@@ -59,6 +70,10 @@ def main(argv=None):
         elif args.action == 'restore':
             from frozen_backup import restore_frozen
             restore_frozen(args.backup, args.anchor, args.destination, secret, settings)
+        elif args.action == 'quarantine-restore':
+            from quarantine_backup import restore_after_quarantine
+            print('Waiting through the full uninterrupted quarantine; keep all writers stopped.', flush=True)
+            restore_after_quarantine(args.backup, args.manifest, args.destination, secret, settings)
         else:
             engine = SQLiteEngine(args.db, settings, secret, open_mode='open-existing')
             if args.action == 'policy':
@@ -67,6 +82,9 @@ def main(argv=None):
             elif args.action == 'freeze':
                 from frozen_backup import freeze_and_backup
                 freeze_and_backup(engine, args.backup, args.anchor)
+            elif args.action == 'quarantine-backup':
+                from quarantine_backup import create_backup
+                create_backup(engine, args.backup, args.manifest)
             else:
                 from frozen_backup import resume_frozen
                 resume_frozen(engine, args.anchor)

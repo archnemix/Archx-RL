@@ -1,0 +1,35 @@
+# Real elapsed quarantine using synthetic local SQLite state; no credentials.
+name: Synthetic SQLite stale-recovery end-to-end
+on:
+  push:
+    paths:
+      - '.github/workflows/sqlite-recovery-e2e.yml'
+      - 'demo/sqlite_admin.py'
+      - 'demo/quarantine_backup.py'
+      - 'tests/test_sqlite_quarantine_e2e.py'
+  pull_request:
+    paths:
+      - '.github/workflows/sqlite-recovery-e2e.yml'
+      - 'demo/sqlite_admin.py'
+      - 'demo/quarantine_backup.py'
+      - 'tests/test_sqlite_quarantine_e2e.py'
+permissions:
+  contents: read
+concurrency:
+  group: sqlite-recovery-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  quarantine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Interrupted and real five-minute stale backup restoration
+        env:
+          ARCHX_RUN_LONG_QUARANTINE: '1'
+        run: python tests/test_sqlite_quarantine_e2e.py

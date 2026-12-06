@@ -45,6 +45,16 @@ class SQLiteAdminTests(unittest.TestCase):
         self.assertNotIn(str(self.root), result.stdout + result.stderr)
         return result.returncode
 
+    def test_quarantine_backup_and_restore_requires_explicit_bounds(self):
+        manifest = self.root / 'manifest'
+        self.assertEqual(self.call(self.old_path, 'quarantine-backup', '--db', self.source,
+                                   '--backup', self.backup, '--manifest', manifest), 0)
+        self.assertTrue(self.backup.exists())
+        self.assertTrue(manifest.exists())
+        self.assertNotEqual(self.call(self.old_path, 'quarantine-restore', '--backup', self.backup,
+                                      '--manifest', manifest, '--destination', self.destination), 0)
+        self.assertFalse(self.destination.exists())
+
     def test_policy_freeze_restore_restart_rollback_and_stale_refusal(self):
         self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
         replay = SQLiteReplay(self.engine, initialize=True)

@@ -19,6 +19,16 @@ python demo/sqlite_admin.py --confirm-offline --config NEW.json policy --db REST
 
 The anchor must be controlled independently of the database and backup and must not be copied back, replaced, rolled back or lost. A separate folder alone is not an independent failure domain. Once resume consumes it, the old backup must not be used to undo later writes. This procedure cannot recover an ordinary stale backup, loss of the anchor, a machine/storage failure or an uncoordinated writer. Freeze or resume failure can leave a frozen store, possibly without an anchor. A commit failure can have an ambiguous outcome: keep everything stopped, do not automatically retry, recreate the anchor or manually remove markers, and investigate under a separately reviewed procedure.
 
+The CLI also exposes a different stale-backup procedure with a potentially very long outage:
+
+```sh
+python demo/sqlite_admin.py --confirm-offline --config POLICY.json quarantine-backup --db DB --backup BACKUP --manifest MANIFEST
+# Stop and drain every writer before the full wait. Confirm the documented bounds.
+python demo/sqlite_admin.py --confirm-offline --config POLICY.json quarantine-restore --backup BACKUP --manifest MANIFEST --destination RESTORED --confirm-bounds
+```
+
+This authenticated snapshot may be stale. Restore waits the full longest quota, history or replay lifetime, then **explicitly clears** those rows before publishing a new destination. `--confirm-bounds` asserts the current policy and secret match, no past state outlives the supplied bounds, clocks were correct, no other security state requires preservation, and all writers remain stopped through selection of the restored store. The tool cannot verify these assumptions. A failed or interrupted wait must start again. The minimum wait is five minutes and valid policies can require up to a year. Do not use it if those assumptions or the outage are unacceptable; read [the full limitations](Quarantine-Backup-Experiment.md).
+
 `empty-schema --db DB --source 2 --target 3` supports only an entirely empty recognized store with an unchanged historical policy; reverse the source/target to roll it back when empty. It cannot translate active historical signal HMACs to the modern protocol. Versioned-key stores, active-state legacy bridging and PostgreSQL migrations are not supported by this CLI.
 
-`tests/test_sqlite_admin.py` executes real subprocesses through policy tightening, frozen backup, restore, restart, explicitly authorized threshold rollback and stale restore refusal. It checks that quotas and pending/consumed challenges survive, a wrong secret/policy fails without publishing a destination, and output contains neither test secret nor temporary paths. This is synthetic single-host process evidence, not machine power-loss or multi-host fencing evidence.
+`tests/test_sqlite_admin.py` executes real subprocesses through policy tightening, frozen backup, restore, restart, explicitly authorized threshold rollback and stale restore refusal. It checks that quotas and pending/consumed challenges survive, a wrong secret/policy fails without publishing a destination, and output contains neither test secret nor temporary paths. The opt-in `tests/test_sqlite_quarantine_e2e.py` exercises the real CLI and a full five-minute wall-clock wait after an interrupted attempt; the [workflow](../../.github/workflows/sqlite-recovery-e2e.yml) must actually pass before claiming that result. These are synthetic single-host process tests, not machine power-loss or multi-host fencing evidence.
