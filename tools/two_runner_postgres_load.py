@@ -44,6 +44,19 @@ def note(text, failure=False):
             stream.write('## Two-runner synthetic load\n\n' + text + '\n')
 
 
+def connect_with_retry(factory, timeout=30):
+    # A Quick Tunnel can publish its hostname before its route is ready.
+    # Count only verified TLS/authenticated connections; never log errors.
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return factory()
+        except Exception:
+            if time.monotonic() >= deadline:
+                raise RuntimeError('database connection did not become ready') from None
+            time.sleep(.5)
+
+
 def timed_start(db, epoch):
     now = float(db.execute('SELECT extract(epoch FROM clock_timestamp())').fetchone()[0]); db.commit()
     time.sleep(max(0, epoch - now))
@@ -185,7 +198,7 @@ def peer(args):
             proxy = fixture.start_client(args.binary, hostname, proxy_port)
             factory = lambda: fixture.connection(proxy_port, password, args.cert)
             STAGE = 'verified TLS database connection'
-            db = factory()
+            db = connect_with_retry(factory)
             host_note('Second', db)
             STAGE = 'second application server startup'
             service, port = fixture.start_service(proxy_port, password, secret, Path(args.cert), Path(tmp), override=OVERRIDE, sealed=False, trusted_proxy=True)
@@ -253,6 +266,9 @@ def main():
         if args.command == 'peer': return peer(args)
         return await_source(args.result, args.seconds)
     except Exception:
+        if args.command == 'source':
+            try: (Path(args.directory) / 'result').write_text('fail', encoding='ascii')
+            except OSError: pass
         note('The two-runner synthetic load did not complete at ' + STAGE + '; no workload, recovery or failover pass is established. Contact details and error text are withheld.', failure=True)
         return 1
 

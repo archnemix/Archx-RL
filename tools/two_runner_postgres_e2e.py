@@ -258,6 +258,9 @@ def main():
         if args.command == 'peer': return peer(args)
         return await_source(args.result)
     except Exception:
+        if args.command == 'source':
+            try: (Path(args.directory) / 'result').write_text('fail', encoding='ascii')
+            except OSError: pass
         safe_report('The synthetic two-runner test did not complete at ' + STAGE + '. No application, throughput or failover pass is established; contact details and error text are withheld.', failure=True)
         return 1
 
