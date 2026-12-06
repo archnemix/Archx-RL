@@ -5,8 +5,6 @@ on:
   push:
     paths:
       - '.github/workflows/postgres-previous-soak-evidence.yml'
-      - 'tools/postgres_soak_report.py'
-      - 'tests/test_postgres_soak_report.py'
 permissions:
   contents: read
   actions: read
