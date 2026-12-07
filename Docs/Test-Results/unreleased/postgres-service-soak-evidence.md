@@ -31,6 +31,19 @@ The [70-second research run](https://github.com/archnemix/Archx-RL/actions/runs/
 
 Both new two-runner attempts at [4 offered requests/s](https://github.com/archnemix/Archx-RL/actions/runs/47853052786) and [52 offered requests/s](https://github.com/archnemix/Archx-RL/actions/runs/47853052926) failed before the workload, at verified TLS database connection. Neither produced per-second throughput; do not invent values. Their actual runner and fixed failure information are in those run annotations.
 
+## Two-runner per-second measurement after removing the minimum
+
+The [two-runner load run](https://github.com/archnemix/Archx-RL/actions/runs/47856386148) at tested commit [`7e64046`](https://github.com/archnemix/Archx-RL/commit/7e64046a8979a239ba329d81ed54d118f3de5d14) ran `tools/two_runner_postgres_load.py`, `tools/two_runner_postgres_e2e.py`, `tools/postgres_service_soak.py`, `demo/server.py` and `demo/postgres_engine.py` on two independent GitHub-hosted VMs, with one PostgreSQL primary on the first VM and a temporary Cloudflare relay. Both reported **Intel Xeon 6975P-C**, **4 logical CPUs**, Ubuntu 24.04.5 LTS and Python 3.12.16; the first reported **16,078,388 KiB** and the second **16,078,396 KiB** OS memory. PostgreSQL was **16.16**. These are virtual-runner characteristics, not physical hardware guarantees.
+
+At **52 offered requests/s**, the approximate combined one-second counts across **77 complete seconds** were:
+
+| Measured outcome | Lowest per second | Average per second | Peak per second |
+| --- | ---: | ---: | ---: |
+| Completed responses, including errors | 1 | 47.130 | 61 |
+| Allowed requests | 0 | 0.649 | 10 |
+
+The final partial second, excluded from the table, contained 11 completed responses, including six allowed requests. In total 3,640 requests completed: **56 allowed, 3,578 storage errors and 6 transport errors**. The first and second runners' queue-inclusive p95 latencies were **5.010285 s** and **6.125824 s** respectively. The workflow **failed** its remaining error/latency or recovery assertions, not a removed 50-rps minimum. The [run page](https://github.com/archnemix/Archx-RL/actions/runs/47856386148) contains the sanitized one-second JSON evidence artifact and actual job output. This observed peak is not a capacity maximum, and the public relay can affect results. The [lower-offer attempt](https://github.com/archnemix/Archx-RL/actions/runs/47856386434) failed before the workload at the database connection; it has no throughput result.
+
 ## Separate GitHub-hosted runner jobs
 
 The [private-network prerequisite](https://github.com/archnemix/Archx-RL/actions/runs/47659849678) **failed**: two distinct GitHub-hosted runner jobs could not connect directly over their private networks. It did not run the application on both machines.

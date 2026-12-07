@@ -224,12 +224,10 @@ def measurement(first, second, seconds, rate, output):
                                 'no primary failover, independent database failure domain or safe restore test']}
     if output:
         Path(output).write_text(json.dumps(evidence, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-    for metric in ('completed', 'allowed'):
-        stats = samples[metric]
-        note(f"Combined {metric} requests per full second: lowest {stats['minimum_rps']}; average {stats['average_rps']}; peak {stats['maximum_rps']}; full seconds {samples['full_seconds']}; excluded partial-tail requests {stats['excluded_partial_tail']}.")
+    c, a = samples['completed'], samples['allowed']
+    note(f"Combined requests per full second: completed lowest {c['minimum_rps']}, average {c['average_rps']}, peak {c['maximum_rps']}; allowed lowest {a['minimum_rps']}, average {a['average_rps']}, peak {a['maximum_rps']}; full seconds {samples['full_seconds']}; partial-tail completed {c['excluded_partial_tail']}, allowed {a['excluded_partial_tail']}.")
     if evidence['tested_commit']:
-        note(f"Tested commit {evidence['tested_commit']}; source paths: tools/two_runner_postgres_load.py, tools/two_runner_postgres_e2e.py, tools/postgres_service_soak.py, demo/server.py, demo/postgres_engine.py.")
-    note('Per-second bins are approximate cross-runner alignment; idle and drain seconds included, final partial second excluded. Peak is an observed one-second value, not maximum capacity.')
+        note(f"Tested commit {evidence['tested_commit']}; source paths: tools/two_runner_postgres_load.py, tools/two_runner_postgres_e2e.py, tools/postgres_service_soak.py, demo/server.py, demo/postgres_engine.py. Bins use approximate runner alignment, include idle and drain, and exclude the final partial second. Peak is not maximum capacity.")
     return evidence
 
 
@@ -311,10 +309,11 @@ def peer(args):
                 if proxy is None or proxy.poll() is not None:
                     raise RelayProcessExited('local relay stopped')
                 return fixture.connection(proxy_port, password, args.cert)
-            host_note('Second')
+            host = host_note('Second')
             STAGE = 'verified TLS database connection'
             db = connect_with_retry(factory)
-            host = host_note('Second', db)
+            host['postgres_server'] = str(db.execute('SHOW server_version').fetchone()[0]); db.commit()
+            host = sanitize_hardware(host)
             STAGE = 'second application server startup'
             service, port = fixture.start_service(proxy_port, password, secret, Path(args.cert), Path(tmp), override=OVERRIDE, sealed=False, trusted_proxy=True)
             start = float(db.execute('SELECT extract(epoch FROM clock_timestamp())').fetchone()[0]) + 20
@@ -350,11 +349,9 @@ def peer(args):
                              'recovery_seconds': recovery, 'workload_and_recovery_passed': valid})
             if args.output:
                 Path(args.output).write_text(json.dumps(evidence, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-            note(f"First runner: scheduled {first['scheduled']}, completed {first['completed']}, allowed {first['decisions'].get('allow', 0)}, p95 {first['p95_seconds']} s, duration {first['wall_seconds']} s, start offset {first['start_offset_seconds']} s.")
-            note(f"Second runner: scheduled {second['scheduled']}, completed {second['completed']}, allowed {second['decisions'].get('allow', 0)}, p95 {second['p95_seconds']} s, duration {second['wall_seconds']} s, start offset {second['start_offset_seconds']} s.")
             for label, observed in (('First', first), ('Second', second)):
                 counts = observed['decisions']
-                note(f"{label} decision counts: allow {counts.get('allow', 0)}; rate_limited {counts.get('rate_limited', 0)}; storage_error {counts.get('storage_error', 0)}; capacity_exceeded {counts.get('capacity_exceeded', 0)}; transport_error {counts.get('transport_error', 0)}; unexpected {counts.get('unexpected', 0)}; overload {counts.get('overload', 0)}.")
+                note(f"{label} runner: scheduled {observed['scheduled']}, completed {observed['completed']}, p95 {observed['p95_seconds']} s, duration {observed['wall_seconds']} s, start offset {observed['start_offset_seconds']} s; decisions: allow {counts.get('allow', 0)}, rate_limited {counts.get('rate_limited', 0)}, storage_error {counts.get('storage_error', 0)}, capacity_exceeded {counts.get('capacity_exceeded', 0)}, transport_error {counts.get('transport_error', 0)}, unexpected {counts.get('unexpected', 0)}, overload {counts.get('overload', 0)}.")
             note(f"Offered {2 * args.rate_per_node} requests/s across two GitHub-hosted VMs; conservative combined completed {throughput} requests/s and allowed {allowed_rate} requests/s; stopped local relay outcome {unavailable}, recovery {recovered} in {recovery} s.")
             note('Synthetic test with two independent application VMs and one primary over a temporary public Cloudflare relay with verified PostgreSQL TLS. No primary failover, disaster recovery, production traffic, maximum-capacity or provider uptime guarantee is established.')
             note(('Workload and outage assertions passed' if valid else 'Workload or outage assertions failed') + ('; two-hour duration exercised.' if args.seconds >= 7200 else '; short run is not two-hour evidence.'), failure=not valid)
