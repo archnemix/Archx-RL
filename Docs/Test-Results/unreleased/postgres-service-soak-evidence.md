@@ -25,6 +25,12 @@ The [two-hour workflow](../../../.github/workflows/postgres-two-hour-soak.yml) n
 
 A later [two-hour run with hardware recording](https://github.com/archnemix/Archx-RL/actions/runs/47640572928) passed: **374,400/374,400 allowed**, **52.0 requests/s**, **0.024641 s p95**, **0.021 s** simulated connection-refusal recovery and **0.278 s** guard-lock recovery over **7,200.004 s**. Its runner reported an **Intel Xeon 6975P-C**, **4 logical CPUs**, **16,078,396 KiB** OS-reported memory, **154,894,188,544 bytes** filesystem total, **Ubuntu 24.04.5 LTS x86-64**, **Python 3.12.16** and **PostgreSQL 16.16**. See its run summary, annotations and temporary artifact for the actual output. These are virtual-runner characteristics on the same machine as the test.
 
+## Single-host per-second measurement after removing the minimum
+
+The [70-second research run](https://github.com/archnemix/Archx-RL/actions/runs/47853052266) at tested commit [`87e690f`](https://github.com/archnemix/Archx-RL/commit/87e690f77bb22dcc4fb2d8a8f134d76f1cd5cfd6) used one GitHub VM with an **AMD EPYC 7763**, **4 logical CPUs**, **16,367,496 KiB** reported memory, **Ubuntu 24.04.5 LTS**, **Python 3.12.16** and **PostgreSQL 16.16**. The workflow ran `tools/postgres_service_soak.py`, which exercises `demo/server.py` and `demo/postgres_engine.py`; its output and JSON evidence are linked from the run. At 52 offered requests/s, all 3,640 requests were allowed; across 70 complete one-second bins, both completed and allowed counts had **lowest 50**, **average 51.957**, and **peak 53** requests/s. Three additional completions in the final partial second are excluded from those per-second statistics. Queue-inclusive p95 was **0.055982 s**. This is one host, a short synthetic test and a measured peak, not maximum capacity.
+
+Both new two-runner attempts at [4 offered requests/s](https://github.com/archnemix/Archx-RL/actions/runs/47853052786) and [52 offered requests/s](https://github.com/archnemix/Archx-RL/actions/runs/47853052926) failed before the workload, at verified TLS database connection. Neither produced per-second throughput; do not invent values. Their actual runner and fixed failure information are in those run annotations.
+
 ## Separate GitHub-hosted runner jobs
 
 The [private-network prerequisite](https://github.com/archnemix/Archx-RL/actions/runs/47659849678) **failed**: two distinct GitHub-hosted runner jobs could not connect directly over their private networks. It did not run the application on both machines.

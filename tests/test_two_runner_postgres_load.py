@@ -50,6 +50,11 @@ class LoadTests(unittest.TestCase):
         with self.assertRaises(ValueError): load.read_json(json.dumps(bad))
         with self.assertRaises(ValueError): load.read_json('x' * 9000)
 
+    def test_connection_failure_categories_do_not_reveal_details(self):
+        self.assertEqual(load.connection_failure_category(OSError('PRIVATE_MARKER: connection refused')), 'connection_refused')
+        self.assertEqual(load.connection_failure_category(OSError('PRIVATE_MARKER: server certificate verification failed')), 'certificate_verification_failed')
+        self.assertEqual(load.connection_failure_category(OSError('PRIVATE_MARKER: unexpected')), 'other_or_unknown')
+
     def test_transient_tunnel_connectivity_retries_without_exposing_errors(self):
         with patch.object(load.time, 'sleep'):
             with patch.object(load.time, 'monotonic', side_effect=[0, 1, 2]), \
@@ -57,6 +62,15 @@ class LoadTests(unittest.TestCase):
                 attempts = unittest.mock.Mock(side_effect=[OSError('PRIVATE_MARKER'), OSError('PRIVATE_MARKER'), 'ready'])
                 self.assertEqual(load.connect_with_retry(attempts, timeout=30), 'ready')
                 output.assert_not_called()
+
+    def test_exhausted_connection_reports_only_allowlisted_category(self):
+        output = unittest.mock.Mock()
+        with patch.object(load.time, 'monotonic', side_effect=[0, 31]), patch.object(load, 'note', output):
+            with self.assertRaises(RuntimeError):
+                load.connect_with_retry(unittest.mock.Mock(side_effect=OSError('PRIVATE_MARKER connection refused')), timeout=30)
+        text = str(output.call_args)
+        self.assertIn('connection_refused=1', text)
+        self.assertNotIn('PRIVATE_MARKER', text)
 
     def test_small_synthetic_scheduled_workload(self):
         with patch.object(load, 'call', return_value='allow'):

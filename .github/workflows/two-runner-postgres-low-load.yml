@@ -14,6 +14,9 @@ on:
 permissions:
   contents: read
   actions: read
+concurrency:
+  group: two-runner-load-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   first-server:
     runs-on: ubuntu-24.04

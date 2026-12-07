@@ -39,6 +39,13 @@ class RunnerTests(unittest.TestCase):
             self.assertNotIn('a' * 48, out.getvalue())
             self.assertIn('No application, throughput or failover pass', out.getvalue())
 
+    def test_relay_provisioning_retries_without_leaking_logs(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(e2e.subprocess, 'Popen', side_effect=[FakeProc(), FakeProc()]) as popen, \
+                patch.object(e2e.time, 'sleep'):
+            with self.assertRaises(RuntimeError):
+                e2e.start_relay('fake', Path(tmp) / 'relay.log')
+            self.assertEqual(popen.call_count, 2)
+
     def test_synthetic_assertion_sequence(self):
         with tempfile.TemporaryDirectory() as tmp:
             cert = Path(tmp) / 'cert'; cert.write_bytes(b'synthetic certificate')

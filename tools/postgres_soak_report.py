@@ -199,6 +199,13 @@ def main():
                         'code_paths': ['tools/postgres_service_soak.py', 'demo/server.py', 'demo/postgres_engine.py']}
             Path(args.output).write_text(json.dumps(evidence, indent=2, sort_keys=True) + '\n', encoding='utf-8')
             publish(result, host)
+            if evidence['tested_commit']:
+                line = ('Tested source commit ' + evidence['tested_commit'] +
+                        '; code paths: tools/postgres_service_soak.py, demo/server.py, demo/postgres_engine.py.')
+                print('::notice title=Synthetic soak evidence::' + line)
+                if os.environ.get('GITHUB_STEP_SUMMARY'):
+                    with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as stream:
+                        stream.write('\n' + line + '\n')
     except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
         print('::error title=Synthetic soak evidence::Unable to read or validate bounded synthetic evidence.')
         return 1

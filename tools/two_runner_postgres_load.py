@@ -44,15 +44,35 @@ def note(text, failure=False):
             stream.write('## Two-runner synthetic load\n\n' + text + '\n')
 
 
+def connection_failure_category(exc):
+    # Only fixed categories leave this function. Raw provider and database
+    # exception text can contain hostnames, credentials or other private data.
+    text = str(exc).lower()
+    if 'password authentication failed' in text: return 'authentication_failed'
+    if 'certificate verify failed' in text or 'certificate verification failed' in text or 'server certificate' in text:
+        return 'certificate_verification_failed'
+    if 'server does not support ssl' in text: return 'tls_not_supported'
+    if 'connection refused' in text: return 'connection_refused'
+    if 'timeout expired' in text or 'timed out' in text: return 'connection_timeout'
+    if 'connection closed' in text or 'closed the connection' in text or 'connection reset' in text:
+        return 'connection_closed'
+    if 'ssl error' in text: return 'tls_error'
+    return 'other_or_unknown'
+
+
 def connect_with_retry(factory, timeout=30):
     # A Quick Tunnel can publish its hostname before its route is ready.
-    # Count only verified TLS/authenticated connections; never log errors.
+    # Count only verified TLS/authenticated connections; never log raw errors.
     deadline = time.monotonic() + timeout
+    failures = collections.Counter()
     while True:
         try:
             return factory()
-        except Exception:
+        except Exception as exc:
+            failures[connection_failure_category(exc)] += 1
             if time.monotonic() >= deadline:
+                note('Verified database connection retries exhausted; fixed failure categories: ' +
+                     ', '.join(f'{key}={failures[key]}' for key in sorted(failures)), failure=True)
                 raise RuntimeError('database connection did not become ready') from None
             time.sleep(.5)
 
@@ -208,9 +228,10 @@ def measurement(first, second, seconds, rate, output):
     return evidence
 
 
-def host_note(label, db):
+def host_note(label, db=None):
     info = hardware()
-    info['postgres_server'] = str(db.execute('SHOW server_version').fetchone()[0]); db.commit()
+    if db is not None:
+        info['postgres_server'] = str(db.execute('SHOW server_version').fetchone()[0]); db.commit()
     info = sanitize_hardware(info)
     note(f"{label} runner: {info['cpu_model']}; logical CPUs {info['logical_cpus']}; affinity CPUs {info['affinity_cpus']}; memory {info['memory_kib']} KiB; disk {info['disk_total_bytes']} bytes; {info['os']}; {info['architecture']}; Python {info['python']}; PostgreSQL server {info['postgres_server']}.")
     return info
@@ -282,6 +303,7 @@ def peer(args):
             STAGE = 'second runner relay startup'
             proxy = fixture.start_client(args.binary, hostname, proxy_port)
             factory = lambda: fixture.connection(proxy_port, password, args.cert)
+            host_note('Second')
             STAGE = 'verified TLS database connection'
             db = connect_with_retry(factory)
             host = host_note('Second', db)

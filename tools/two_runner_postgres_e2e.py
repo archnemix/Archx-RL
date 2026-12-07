@@ -86,17 +86,22 @@ def start_service(port, password, secret, cert, directory, *, override=None, sea
 
 
 def start_relay(binary, log_path):
-    log = open(log_path, 'w', encoding='utf-8')
-    proc = subprocess.Popen([binary, 'tunnel', '--no-autoupdate', '--protocol', 'http2', '--url', 'tcp://127.0.0.1:5432'],
-                            stdout=log, stderr=subprocess.STDOUT)
-    deadline = time.monotonic() + 90
-    while time.monotonic() < deadline:
-        if proc.poll() is not None: break
-        text = Path(log_path).read_text(encoding='utf-8', errors='replace')[-20000:]
-        found = re.search(r'https://([a-z0-9-]{1,100}\.trycloudflare\.com)', text)
-        if found: return proc, log, found.group(1)
-        time.sleep(.25)
-    proc.terminate(); log.close(); raise RuntimeError('relay unavailable')
+    # Quick Tunnel provisioning can fail transiently. Retry with fresh ephemeral
+    # processes, but never echo the log, endpoint, or exception details.
+    for attempt in range(2):
+        log = open(log_path, 'w', encoding='utf-8')
+        proc = subprocess.Popen([binary, 'tunnel', '--no-autoupdate', '--protocol', 'http2', '--url', 'tcp://127.0.0.1:5432'],
+                                stdout=log, stderr=subprocess.STDOUT)
+        deadline = time.monotonic() + 55
+        while time.monotonic() < deadline:
+            if proc.poll() is not None: break
+            text = Path(log_path).read_text(encoding='utf-8', errors='replace')[-20000:]
+            found = re.search(r'https://([a-z0-9-]{1,100}\.trycloudflare\.com)', text)
+            if found: return proc, log, found.group(1)
+            time.sleep(.25)
+        stop(proc); log.close()
+        if attempt == 0: time.sleep(1)
+    raise RuntimeError('relay unavailable')
 
 
 def stop(proc):
