@@ -12,7 +12,8 @@ import two_runner_postgres_load as load
 
 def result():
     return {'scheduled': 1820, 'completed': 1820, 'decisions': {'allow': 1820},
-            'wall_seconds': 70.0, 'p95_seconds': .04, 'start_offset_seconds': .1}
+            'wall_seconds': 70.0, 'p95_seconds': .04, 'start_offset_seconds': .1,
+            'completed_bins': [26] * 70, 'allowed_bins': [26] * 70}
 
 
 class LoadTests(unittest.TestCase):
@@ -24,9 +25,25 @@ class LoadTests(unittest.TestCase):
             self.assertFalse(load.evaluate(a, changed, 70, 'storage_error', 'allow', .5)[2])
         self.assertFalse(load.evaluate(a, b, 70, 'storage_error', 'allow', 30.01)[2])
         self.assertFalse(load.evaluate(a, b, 70, 'allow', 'allow', .5)[2])
+        slow = result(); slow.update(scheduled=70, completed=70, decisions={'allow': 70})
+        self.assertTrue(load.evaluate(slow, slow, 70, 'storage_error', 'allow', .5, rate=1)[2])
+
+    def test_peak_lowest_average_include_idle_and_exclude_partial_tail(self):
+        a = {'wall_seconds': 3.5, 'start_offset_seconds': 0,
+             'completed_bins': [0, 2, 1, 4], 'allowed_bins': [0, 1, 1, 2]}
+        b = {'wall_seconds': 3.5, 'start_offset_seconds': 0,
+             'completed_bins': [0, 0, 0, 5], 'allowed_bins': [0, 0, 0, 1]}
+        stats = load.per_second_stats(a, b)
+        self.assertEqual(stats['full_seconds'], 3)
+        self.assertEqual(stats['completed']['bins'], [0, 2, 1])
+        self.assertEqual((stats['completed']['minimum_rps'], stats['completed']['average_rps'], stats['completed']['maximum_rps']), (0, 1.0, 2))
+        self.assertEqual(stats['completed']['excluded_partial_tail'], 9)
+        self.assertEqual(stats['allowed']['excluded_partial_tail'], 3)
 
     def test_bounded_result_validation(self):
-        self.assertEqual(load.read_json(json.dumps(result())), result())
+        cleaned = load.read_json(json.dumps(result()))
+        self.assertEqual(cleaned['completed'], 1820)
+        self.assertEqual(cleaned['allowed_bins'], [26] * 70)
         bad = result(); bad['decisions'] = {'PRIVATE_MARKER\n::notice::': 1}
         with self.assertRaises(ValueError): load.read_json(json.dumps(bad))
         bad = result(); bad['p95_seconds'] = float('nan')
@@ -48,6 +65,8 @@ class LoadTests(unittest.TestCase):
         self.assertEqual(observed['completed'], 26)
         self.assertEqual(observed['decisions'], {'allow': 26})
         self.assertGreaterEqual(observed['wall_seconds'], 1.0)
+        self.assertEqual(sum(observed['completed_bins']), 26)
+        self.assertEqual(sum(observed['allowed_bins']), 26)
 
 
 if __name__ == '__main__': unittest.main(verbosity=2)

@@ -155,4 +155,12 @@ jobs:
           set -eu
           umask 077
           openssl pkeyutl -decrypt -inkey "$RUNNER_TEMP/private.pem" -in "$RUNNER_TEMP/peer-contact/contact.enc" -out "$RUNNER_TEMP/contact.json" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 >/dev/null 2>&1
-          python tools/two_runner_postgres_load.py peer --seconds 70 --contact "$RUNNER_TEMP/contact.json" --cert "$RUNNER_TEMP/peer-contact/certificate.pem" --binary "$RUNNER_TEMP/cloudflared-linux-amd64"
+          python tools/two_runner_postgres_load.py peer --seconds 70 --output "$RUNNER_TEMP/two-runner-load-evidence.json" --contact "$RUNNER_TEMP/contact.json" --cert "$RUNNER_TEMP/peer-contact/certificate.pem" --binary "$RUNNER_TEMP/cloudflared-linux-amd64"
+      - name: Retain bounded synthetic measurement evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: two-runner-load-evidence-${{ github.run_id }}
+          path: ${{ runner.temp }}/two-runner-load-evidence.json
+          retention-days: 30
+          if-no-files-found: warn

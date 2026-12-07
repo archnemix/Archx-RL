@@ -33,10 +33,28 @@ class EvidenceTests(unittest.TestCase):
         self.assertIn('not maximum capacity', output.getvalue())
         self.assertIn('one host', output.getvalue())
         self.assertIn('not recorded', output.getvalue())
+        low = example(); low.update(offered_rps=1, scheduled=7200, completed=7200,
+                                    completed_per_second=.999, decisions={'allow': 7200})
+        self.assertTrue(report.sanitize_result(low)['selected_target_met'])
         for key, value in (('p95_seconds_including_queue', 1), ('completed', 374399),
                            ('recovery_seconds', 31), ('requested_seconds', 60)):
             raw = example(); raw[key] = value
             self.assertFalse(report.sanitize_result(raw)['selected_target_met'])
+
+    def test_per_second_bins_include_idle_and_drop_partial_tail(self):
+        raw = example()
+        raw.update(requested_seconds=3, offered_rps=2, scheduled=6, completed=6,
+                   wall_seconds=3.5, completed_per_second=1.714,
+                   decisions={'allow': 4, 'storage_error': 2},
+                   completed_bins=[0, 2, 1, 3], allowed_bins=[0, 1, 1, 2])
+        result = report.sanitize_result(raw)
+        samples = result['one_second_samples']
+        self.assertEqual(samples['completed']['bins'], [0, 2, 1])
+        self.assertEqual((samples['completed']['minimum_rps'], samples['completed']['average_rps'], samples['completed']['maximum_rps']), (0, 1.0, 2))
+        self.assertEqual(samples['completed']['excluded_partial_tail'], 3)
+        self.assertEqual(samples['allowed']['excluded_partial_tail'], 2)
+        raw['allowed_bins'][1] = 99
+        with self.assertRaises(ValueError): report.sanitize_result(raw)
 
     def test_invalid_and_untrusted_data_not_copied(self):
         raw = example(); raw['extra'] = 'PRIVATE_MARKER'

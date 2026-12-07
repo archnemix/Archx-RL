@@ -33,6 +33,7 @@ jobs:
         run: |
           python tools/postgres_soak_report.py \
             --result "$RUNNER_TEMP/previous-archx-soak/archx-synthetic-soak.json" \
+            --source-commit 8bf3fc43093e9866591c24b7846ff3205ceff7a5 --source-run-id 47628404850 \
             --output "$RUNNER_TEMP/previous-archx-soak-evidence.json"
           echo '[Source synthetic soak run 47628404850](https://github.com/archnemix/Archx-RL/actions/runs/47628404850)' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
