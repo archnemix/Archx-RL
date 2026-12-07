@@ -52,7 +52,7 @@ def run_quiet(cmd, *, sql=None):
 
 def connection(port, password, cert):
     import psycopg
-    return psycopg.connect(host='localhost', port=port, user='archx_two_runner', password=password,
+    return psycopg.connect(host='localhost', hostaddr='127.0.0.1', port=port, user='archx_two_runner', password=password,
                            dbname='archx_two_runner', sslmode='verify-full', sslrootcert=str(cert), connect_timeout=5)
 
 
@@ -65,7 +65,7 @@ def start_service(port, password, secret, cert, directory, *, override=None, sea
         key.write_text(KEY.hex(), encoding='ascii'); key.chmod(0o600)
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0)); service_port = sock.getsockname()[1]
-    dsn = make_conninfo(host='localhost', port=port, user='archx_two_runner', password=password,
+    dsn = make_conninfo(host='localhost', hostaddr='127.0.0.1', port=port, user='archx_two_runner', password=password,
                         dbname='archx_two_runner', sslmode='verify-full', sslrootcert=str(cert), connect_timeout=5)
     env = dict(os.environ, ARCHX_POSTGRES_DSN=dsn, ARCHX_DEMO_SECRET=secret)
     command = [sys.executable, str(ROOT / 'demo/server.py'), '--host', '127.0.0.1',

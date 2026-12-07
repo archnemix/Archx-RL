@@ -44,7 +44,12 @@ def note(text, failure=False):
             stream.write('## Two-runner synthetic load\n\n' + text + '\n')
 
 
+class RelayProcessExited(RuntimeError):
+    pass
+
+
 def connection_failure_category(exc):
+    if isinstance(exc, RelayProcessExited): return 'local_relay_process_exited'
     # Only fixed categories leave this function. Raw provider and database
     # exception text can contain hostnames, credentials or other private data.
     text = str(exc).lower()
@@ -302,7 +307,10 @@ def peer(args):
         try:
             STAGE = 'second runner relay startup'
             proxy = fixture.start_client(args.binary, hostname, proxy_port)
-            factory = lambda: fixture.connection(proxy_port, password, args.cert)
+            def factory():
+                if proxy is None or proxy.poll() is not None:
+                    raise RelayProcessExited('local relay stopped')
+                return fixture.connection(proxy_port, password, args.cert)
             host_note('Second')
             STAGE = 'verified TLS database connection'
             db = connect_with_retry(factory)
