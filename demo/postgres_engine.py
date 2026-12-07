@@ -54,21 +54,22 @@ def _settings(secret, settings, max_entries, ttl, capacity, per_peer):
     return checks
 
 
-def _database_identity(con):
-    """Recognize one PostgreSQL cluster and its current primary timeline.
-
-    This blocks ordinary standby promotion, not stale same-timeline restore,
-    unfenced duplicate primaries or malicious modification of the metadata.
-    """
-    if con.execute('SELECT pg_is_in_recovery()').fetchone() != (False,):
+def _validated_database_identity(recovery, system, walfile):
+    if recovery is not False:
         raise sqlite3.DatabaseError('Experimental PostgreSQL primary required')
-    system = con.execute('SELECT system_identifier::text FROM pg_control_system()').fetchone()[0]
-    walfile = con.execute('SELECT pg_walfile_name(pg_current_wal_lsn())').fetchone()[0]
     if (type(system) is not str or not system.isascii() or not system.isdecimal() or
             not 1 <= len(system) <= 24 or type(walfile) is not str or len(walfile) != 24 or
             any(c not in '0123456789ABCDEF' for c in walfile)):
         raise sqlite3.DatabaseError('Experimental PostgreSQL identity unavailable')
     return system, walfile[:8]
+
+
+def _database_identity(con):
+    """Recognize one cluster/timeline, not an independent failover fence."""
+    row = con.execute('SELECT pg_is_in_recovery(), '
+                      '(SELECT system_identifier::text FROM pg_control_system()), '
+                      'pg_walfile_name(pg_current_wal_lsn())').fetchone()
+    return _validated_database_identity(*row)
 
 
 def _new_generation(previous=None):
@@ -206,10 +207,12 @@ class PostgresEngine(Engine):
             raw = self._factory()
             if getattr(raw, 'autocommit', None) is not False or getattr(getattr(raw, 'info', None), 'transaction_status', None) != 0:
                 raise ValueError('A fresh transactional connection is required')
-            raw.execute("SET LOCAL synchronous_commit = 'on'")
-            raw.execute("SET LOCAL lock_timeout = '2s'")
-            raw.execute("SET LOCAL statement_timeout = '5s'")
-            raw.execute('SET LOCAL search_path TO ' + _SCHEMA)
+            # Fixed, trusted SQL, sent as one simple-query batch. The values
+            # and transaction scope are unchanged; never interpolate input.
+            raw.execute("SET LOCAL synchronous_commit = 'on'; "
+                        "SET LOCAL lock_timeout = '2s'; "
+                        "SET LOCAL statement_timeout = '5s'; "
+                        'SET LOCAL search_path TO ' + _SCHEMA)
             return _Connection(raw, self._local)
         except Exception:
             if raw is not None:
@@ -230,10 +233,20 @@ class PostgresEngine(Engine):
                                 self.replay_capacity, self.replay_per_peer)
         except (ValueError, TypeError, KeyError):
             raise sqlite3.DatabaseError('Experimental PostgreSQL metadata mismatch') from None
-        metadata = dict(con.execute('SELECT name,value FROM meta').fetchall())
+        # This read is deliberately issued AFTER acquiring the guard: sampling
+        # clock_timestamp in the locking SELECT could happen before the lock
+        # wait. Batch only independent, read-only checks into one round trip.
+        row = con.execute('SELECT (SELECT jsonb_object_agg(name,value) FROM meta), '
+                          'pg_is_in_recovery(), '
+                          '(SELECT system_identifier::text FROM pg_control_system()), '
+                          'pg_walfile_name(pg_current_wal_lsn()), '
+                          'EXTRACT(EPOCH FROM clock_timestamp())::double precision').fetchone()
+        metadata, recovery, system, walfile, now = row
+        if not isinstance(metadata, dict):
+            raise sqlite3.DatabaseError('Experimental PostgreSQL metadata unavailable')
         generation = metadata.pop('generation', None)
         recorded_identity = (metadata.pop('cluster_system', None), metadata.pop('cluster_timeline', None))
-        identity = _database_identity(con)
+        identity = _validated_database_identity(recovery, system, walfile)
         if (self.clock is not self._clock_ref or type(generation) is not str or len(generation) != 64 or
                 any(c not in '0123456789abcdef' for c in generation) or
                 (self._generation is not None and generation != self._generation) or
@@ -241,7 +254,6 @@ class PostgresEngine(Engine):
                 current != self._checks or metadata != self._checks):
             raise sqlite3.DatabaseError('Experimental PostgreSQL metadata or primary timeline mismatch')
         self._generation, self._identity = generation, identity
-        now = con.execute('SELECT EXTRACT(EPOCH FROM clock_timestamp())::double precision').fetchone()[0]
         last = guard[0]
         if (type(now) is not float or not math.isfinite(now) or now <= 0 or
                 (last is not None and (not math.isfinite(last) or now < last))):

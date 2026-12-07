@@ -357,6 +357,23 @@ class DatabaseTests(unittest.TestCase):
             holder.rollback(); holder.close()
         self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
 
+    def test_state_clock_is_sampled_after_waiting_for_guard(self):
+        holder = connect()
+        try:
+            holder.execute('SELECT last_time FROM archx_experimental_v1.guard WHERE id=1 FOR UPDATE')
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(self.engine.check, BODY, PEER)
+                time.sleep(.25)
+                self.assertFalse(future.done(), 'writer did not wait on the guard')
+                before_release = holder.execute('SELECT EXTRACT(EPOCH FROM clock_timestamp())::double precision').fetchone()[0]
+                holder.commit()
+                self.assertEqual(future.result(timeout=10)['decision'], 'allow')
+            with connect() as db:
+                last = db.execute('SELECT last_time FROM archx_experimental_v1.guard WHERE id=1').fetchone()[0]
+            self.assertGreaterEqual(last, before_release)
+        finally:
+            holder.rollback(); holder.close()
+
     def test_cluster_identity_mismatch_fails_closed_without_repair(self):
         for marker, value in (('cluster_system', '0'), ('cluster_timeline', '00000000')):
             with self.subTest(marker=marker):

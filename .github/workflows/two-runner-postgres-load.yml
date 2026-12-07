@@ -11,6 +11,9 @@ on:
       - 'tools/two_runner_postgres_load.py'
       - 'tests/test_two_runner_postgres_load.py'
       - 'tools/two_runner_postgres_e2e.py'
+      - 'tools/postgres_service_soak.py'
+      - 'demo/postgres_engine.py'
+      - 'demo/server.py'
 permissions:
   contents: read
   actions: read

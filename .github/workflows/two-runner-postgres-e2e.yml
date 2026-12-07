@@ -10,6 +10,8 @@ on:
       - '.github/workflows/two-runner-postgres-e2e.yml'
       - 'tools/two_runner_postgres_e2e.py'
       - 'tests/test_two_runner_postgres_e2e.py'
+      - 'demo/postgres_engine.py'
+      - 'demo/server.py'
 permissions:
   contents: read
   actions: read
