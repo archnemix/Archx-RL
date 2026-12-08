@@ -41,7 +41,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_relay_provisioning_retries_without_leaking_logs(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(e2e.subprocess, 'Popen', side_effect=[FakeProc(), FakeProc()]) as popen, \
-                patch.object(e2e.time, 'sleep'):
+                patch.object(e2e.time, 'sleep'), contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(RuntimeError):
                 e2e.start_relay('fake', Path(tmp) / 'relay.log')
             self.assertEqual(popen.call_count, 2)
