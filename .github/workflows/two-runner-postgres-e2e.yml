@@ -79,6 +79,7 @@ jobs:
             sleep 1
           done
           if [ ! -s "$RUNNER_TEMP/e2e-state/contact.json" ]; then
+            grep '^::notice title=Relay startup::' "$RUNNER_TEMP/e2e-safe.log" || true
             grep '^::error title=Two-runner synthetic E2E::' "$RUNNER_TEMP/e2e-safe.log" || true
             echo '::error::First server or relay did not start; no E2E pass.'
             exit 1
@@ -100,6 +101,14 @@ jobs:
           result=$?
           if [ "$result" -ne 0 ]; then grep '^::error title=Two-runner synthetic E2E::' "$RUNNER_TEMP/e2e-safe.log" || true; fi
           exit "$result"
+      - name: Retain sanitized relay startup categories
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: two-runner-e2e-relay-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/e2e-state/relay-diagnostics.json
+          retention-days: 30
+          if-no-files-found: ignore
   second-server:
     runs-on: ubuntu-24.04
     timeout-minutes: 12

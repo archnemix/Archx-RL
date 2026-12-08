@@ -85,9 +85,36 @@ def start_service(port, password, secret, cert, directory, *, override=None, sea
     proc.terminate(); raise RuntimeError('demo service timeout')
 
 
+def relay_failure_category(log_text):
+    """Return only a fixed diagnostic category; never publish relay log text."""
+    text = log_text.lower()
+    if '429 too many requests' in text or 'status code 429' in text:
+        return 'http_429_observed'
+    if 'no such host' in text or 'temporary failure in name resolution' in text:
+        return 'dns_failure_observed'
+    if 'deadline exceeded' in text or 'i/o timeout' in text:
+        return 'network_timeout_observed'
+    if 'certificate verify failed' in text or 'certificate signed by unknown authority' in text:
+        return 'certificate_failure_observed'
+    if 'failed to request quick tunnel' in text:
+        return 'quick_tunnel_request_failed'
+    return 'other_or_unknown'
+
+
 def start_relay(binary, log_path):
     # Quick Tunnel provisioning can fail transiently. Retry with fresh ephemeral
     # processes, but never echo the log, endpoint, or exception details.
+    diagnostics = []
+    def save_diagnostics():
+        # Only fixed categories and outcomes leave the private relay log.
+        latest = diagnostics[-1]
+        print('::notice title=Relay startup::Attempt ' + str(len(diagnostics)) + ': ' +
+              latest['outcome'] + ', ' + latest.get('category', 'not_applicable') + '.', flush=True)
+        try:
+            Path(log_path).with_name('relay-diagnostics.json').write_text(
+                json.dumps({'schema': 1, 'attempts': diagnostics}, sort_keys=True) + '\n', encoding='utf-8')
+        except OSError:
+            pass  # Do not change relay lifecycle or expose filesystem errors.
     for attempt in range(2):
         log = open(log_path, 'w', encoding='utf-8')
         proc = subprocess.Popen([binary, 'tunnel', '--no-autoupdate', '--protocol', 'http2', '--url', 'tcp://127.0.0.1:5432'],
@@ -97,8 +124,15 @@ def start_relay(binary, log_path):
             if proc.poll() is not None: break
             text = Path(log_path).read_text(encoding='utf-8', errors='replace')[-20000:]
             found = re.search(r'https://([a-z0-9-]{1,100}\.trycloudflare\.com)', text)
-            if found: return proc, log, found.group(1)
+            if found:
+                diagnostics.append({'outcome': 'hostname_published'})
+                save_diagnostics()
+                return proc, log, found.group(1)
             time.sleep(.25)
+        text = Path(log_path).read_text(encoding='utf-8', errors='replace')[-20000:]
+        diagnostics.append({'outcome': 'process_exited' if proc.poll() is not None else 'hostname_timeout',
+                            'category': relay_failure_category(text)})
+        save_diagnostics()
         stop(proc); log.close()
         if attempt == 0: time.sleep(1)
     raise RuntimeError('relay unavailable')

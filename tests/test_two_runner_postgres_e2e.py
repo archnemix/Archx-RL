@@ -45,6 +45,18 @@ class RunnerTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 e2e.start_relay('fake', Path(tmp) / 'relay.log')
             self.assertEqual(popen.call_count, 2)
+            diagnostic = json.loads((Path(tmp) / 'relay-diagnostics.json').read_text())
+            self.assertEqual(len(diagnostic['attempts']), 2)
+            self.assertEqual(diagnostic['attempts'][0]['outcome'], 'process_exited')
+
+    def test_relay_diagnostic_categories_do_not_retain_log_contents(self):
+        for text, expected in [('PRIVATE_MARKER 429 Too Many Requests', 'http_429_observed'),
+                               ('PRIVATE_MARKER no such host', 'dns_failure_observed'),
+                               ('PRIVATE_MARKER i/o timeout', 'network_timeout_observed'),
+                               ('PRIVATE_MARKER unexpected error', 'other_or_unknown')]:
+            category = e2e.relay_failure_category(text)
+            self.assertEqual(category, expected)
+            self.assertNotIn('PRIVATE_MARKER', category)
 
     def test_synthetic_assertion_sequence(self):
         with tempfile.TemporaryDirectory() as tmp:
