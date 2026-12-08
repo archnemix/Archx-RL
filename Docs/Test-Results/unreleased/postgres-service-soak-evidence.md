@@ -21,6 +21,8 @@ The first three results below are **synthetic, single-host tests** of an experim
 
 ## Future runs and interpretation
 
+The two-runner load workflows retain separate, allowlisted per-job attempt records (fixed step outcomes and runner specifications) and, when available, each runner's synthetic workload measurements. The peer writes a fixed failure stage and connection-failure categories when it fails after starting, preserving already-observed measurements; untested assertions are recorded as unknown. GitHub artifacts are retained for **30 days**, so these are not permanent backups. Setup failures before checkout, abrupt cancellation, runner loss, or artifact-upload failures can prevent a record from being saved; do not treat a missing record as a pass. No relay contact, credentials, raw logs or exception messages are included in these records.
+
 The [two-hour workflow](../../../.github/workflows/postgres-two-hour-soak.yml) now records an allowlisted CPU model, logical CPU/affinity counts, OS-reported memory, filesystem size and software versions **on the same runner as the test**. It publishes aggregate results and specifications in the GitHub run summary and annotations and uploads the evidence artifact. The short [research workflow](../../../.github/workflows/postgres-research.yml) does the same for its 70-second smoke test. [Reporting tests](../../../tests/test_postgres_soak_report.py) check bounded input and suppress untrusted fields and error details. No raw hardware identifiers, keys, credentials or real user data are required.
 
 A later [two-hour run with hardware recording](https://github.com/archnemix/Archx-RL/actions/runs/47640572928) passed: **374,400/374,400 allowed**, **52.0 requests/s**, **0.024641 s p95**, **0.021 s** simulated connection-refusal recovery and **0.278 s** guard-lock recovery over **7,200.004 s**. Its runner reported an **Intel Xeon 6975P-C**, **4 logical CPUs**, **16,078,396 KiB** OS-reported memory, **154,894,188,544 bytes** filesystem total, **Ubuntu 24.04.5 LTS x86-64**, **Python 3.12.16** and **PostgreSQL 16.16**. See its run summary, annotations and temporary artifact for the actual output. These are virtual-runner characteristics on the same machine as the test.
@@ -43,6 +45,18 @@ At **52 offered requests/s**, the approximate combined one-second counts across 
 | Allowed requests | 0 | 0.649 | 10 |
 
 The final partial second, excluded from the table, contained 11 completed responses, including six allowed requests. In total 3,640 requests completed: **56 allowed, 3,578 storage errors and 6 transport errors**. The first and second runners' queue-inclusive p95 latencies were **5.010285 s** and **6.125824 s** respectively. The workflow **failed** its remaining error/latency or recovery assertions, not a removed 50-rps minimum. The [run page](https://github.com/archnemix/Archx-RL/actions/runs/47856386148) contains the sanitized one-second JSON evidence artifact and actual job output. This observed peak is not a capacity maximum, and the public relay can affect results. The [lower-offer attempt](https://github.com/archnemix/Archx-RL/actions/runs/47856386434) failed before the workload at the database connection; it has no throughput result.
+
+## Recent two-hour single-host attempts
+
+Three later two-hour single-host runs completed but **failed** their workload assertions; the earlier passing results remain historical observations, not proof that these later revisions passed. All offered 52 requests/s for two hours on a GitHub VM reporting AMD EPYC 7763, four logical CPUs, about 16 GiB RAM, Ubuntu 24.04.5, Python 3.12.16 and PostgreSQL 16.16. These tests used two local HTTP processes and one local database, not two servers.
+
+| Run and tested commit | Scheduled / completed / allowed | Allowed lowest / average / peak per full second | Queue-inclusive p95 | Refusal / lock recovery |
+| --- | --- | --- | --- | --- |
+| [47853052342](https://github.com/archnemix/Archx-RL/actions/runs/47853052342), `87e690f` | 374,400 / 334,099 / 331,662 | 30 / 46.031 / 69 | 8.072663 s | 0.034 / 0.186 s |
+| [47854544023](https://github.com/archnemix/Archx-RL/actions/runs/47854544023), `ab025a8` | 374,400 / 344,539 / 342,300 | 39 / 47.506 / 59 | 7.791194 s | 0.036 / 0.183 s |
+| [47860101737](https://github.com/archnemix/Archx-RL/actions/runs/47860101737), `761d1d4` | 374,400 / 363,380 / 362,219 | 37 / 50.272 / 60 | 6.94755 s | 0.034 / 0.182 s |
+
+The full-second windows include drain time and exclude a final partial second; peak does not mean capacity. The offered rate is a test input, not a required minimum. The p95 and successful-completion requirements remain in force. Outage recovery was measured separately and passed its narrow checks, not production failover. Do not infer a cause or a reliable speedup from these different runners without further diagnosis.
 
 ## Additional measurements and batched-check experiment
 

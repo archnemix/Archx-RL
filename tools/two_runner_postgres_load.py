@@ -34,6 +34,8 @@ OVERRIDE = {'max_requests': 10000, 'history_seconds': 60}
 SETTINGS = policy(override=OVERRIDE)
 STAGE = 'startup'
 RATE_PER_NODE = 26
+CONNECTION_FAILURES = collections.Counter()
+LAST_MEASUREMENT = None
 
 
 def note(text, failure=False):
@@ -74,7 +76,9 @@ def connect_with_retry(factory, timeout=30):
         try:
             return factory()
         except Exception as exc:
-            failures[connection_failure_category(exc)] += 1
+            category = connection_failure_category(exc)
+            failures[category] += 1
+            CONNECTION_FAILURES[category] += 1
             if time.monotonic() >= deadline:
                 note('Verified database connection retries exhausted; fixed failure categories: ' +
                      ', '.join(f'{key}={failures[key]}' for key in sorted(failures)), failure=True)
@@ -207,6 +211,7 @@ def evaluate(first, second, seconds, unavailable, recovered, recovery, rate=RATE
 
 
 def measurement(first, second, seconds, rate, output):
+    global LAST_MEASUREMENT
     samples = per_second_stats(first, second)
     sha = os.environ.get('GITHUB_SHA', '')
     run_id = os.environ.get('GITHUB_RUN_ID', '')
@@ -222,6 +227,7 @@ def measurement(first, second, seconds, rate, output):
                                 'last partial second excluded from per-second summaries',
                                 'completed includes denials and errors; allowed counts successful admissions only',
                                 'no primary failover, independent database failure domain or safe restore test']}
+    LAST_MEASUREMENT = evidence
     if output:
         Path(output).write_text(json.dumps(evidence, indent=2, sort_keys=True) + '\n', encoding='utf-8')
     c, a = samples['completed'], samples['allowed']
@@ -273,6 +279,13 @@ def source(args):
             STAGE = 'first runner workload'
             result = drive(service_port, args.seconds, 0, offset, args.rate_per_node)
             result['runner'] = host
+            if args.output:
+                sha, run_id = os.environ.get('GITHUB_SHA', ''), os.environ.get('GITHUB_RUN_ID', '')
+                observed = {'schema': 1, 'completion': 'first_runner_workload_only',
+                            'tested_commit': sha if re.fullmatch(r'[0-9a-f]{40}', sha) else None,
+                            'github_run_id': run_id if re.fullmatch(r'[0-9]{1,20}', run_id) else None,
+                            'first_runner': read_json(json.dumps(result))}
+                Path(args.output).write_text(json.dumps(observed, indent=2, sort_keys=True) + '\n', encoding='utf-8')
             db.execute('UPDATE archx_load_control SET first_result=%s WHERE id=1', (json.dumps(result),)); db.commit()
             deadline = time.monotonic() + 180
             while time.monotonic() < deadline:
@@ -290,7 +303,7 @@ def source(args):
 
 
 def peer(args):
-    global STAGE
+    global STAGE, LAST_MEASUREMENT
     STAGE = 'encrypted rendezvous validation'
     contact = json.loads(Path(args.contact).read_text(encoding='utf-8'))
     hostname, password, secret, fingerprint = (contact[k] for k in ('hostname', 'password', 'secret', 'certificate_sha256'))
@@ -322,6 +335,18 @@ def peer(args):
             STAGE = 'second runner workload'
             second = drive(port, args.seconds, 1, offset, args.rate_per_node)
             second['runner'] = host
+            # Preserve the peer's measured workload even if the source result
+            # or recovery check subsequently fails. It is not a combined pass.
+            sha = os.environ.get('GITHUB_SHA', '')
+            run_id = os.environ.get('GITHUB_RUN_ID', '')
+            LAST_MEASUREMENT = {'schema': 1, 'duration_requested_seconds': args.seconds,
+                                'offered_rps': args.rate_per_node * 2,
+                                'tested_commit': sha if re.fullmatch(r'[0-9a-f]{40}', sha) else None,
+                                'github_run_id': run_id if re.fullmatch(r'[0-9]{1,20}', run_id) else None,
+                                'second_runner': read_json(json.dumps(second))}
+            if args.output:
+                Path(args.output).write_text(json.dumps(LAST_MEASUREMENT, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+            STAGE = 'waiting for first runner result'
             deadline = time.monotonic() + 180
             while time.monotonic() < deadline:
                 row = db.execute('SELECT first_result FROM archx_load_control WHERE id=1').fetchone(); db.commit()
@@ -355,6 +380,7 @@ def peer(args):
             note(f"Offered {2 * args.rate_per_node} requests/s across two GitHub-hosted VMs; conservative combined completed {throughput} requests/s and allowed {allowed_rate} requests/s; stopped local relay outcome {unavailable}, recovery {recovered} in {recovery} s.")
             note('Synthetic test with two independent application VMs and one primary over a temporary public Cloudflare relay with verified PostgreSQL TLS. No primary failover, disaster recovery, production traffic, maximum-capacity or provider uptime guarantee is established.')
             note(('Workload and outage assertions passed' if valid else 'Workload or outage assertions failed') + ('; two-hour duration exercised.' if args.seconds >= 7200 else '; short run is not two-hour evidence.'), failure=not valid)
+            STAGE = 'peer result notification'
             db = factory()
             db.execute('UPDATE archx_load_control SET second_result=%s WHERE id=1', (json.dumps({'done': True, 'passed': valid}),)); db.commit()
             return 0 if valid else 1
@@ -378,13 +404,44 @@ def await_source(path, seconds):
     raise RuntimeError('peer workload did not pass')
 
 
+def record_incomplete_peer(output, stage):
+    """Persist fixed diagnostics without exception text or contact details.
+
+    If the workload already wrote measurements, retain them. A failed outage
+    must not erase earlier observed results or be represented as a pass.
+    """
+    stages = {'startup', 'encrypted rendezvous validation', 'second runner relay startup',
+              'verified TLS database connection', 'second application server startup',
+              'second runner workload', 'waiting for first runner result',
+              'controlled dependency outage and recovery', 'peer result notification'}
+    categories = {'local_relay_process_exited', 'authentication_failed', 'certificate_verification_failed',
+                  'tls_not_supported', 'connection_refused', 'connection_timeout', 'connection_closed',
+                  'tls_error', 'other_or_unknown'}
+    if not output:
+        return
+    path = Path(output)
+    # Never ingest a pre-existing file (which could contain secrets or stale
+    # results); preserve only the measurement produced by this process.
+    data = dict(LAST_MEASUREMENT) if LAST_MEASUREMENT is not None else {}
+    data.update({'schema': 1, 'completion': 'incomplete',
+                 'failure_stage': stage if stage in stages else 'unknown',
+                 'connection_failure_counts': {k: min(v, 100000) for k, v in CONNECTION_FAILURES.items()
+                                               if k in categories and type(v) is int and v > 0}})
+    # A failure while reporting back does not erase a completed assertion;
+    # before evaluation the outcome is unknown, not an invented failure.
+    data.setdefault('workload_and_recovery_passed', None)
+    path.write_text(json.dumps(data, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+
+
 def main():
     p = argparse.ArgumentParser(); sub = p.add_subparsers(dest='command', required=True)
     for cmd in ('source', 'peer', 'await-source'):
         q = sub.add_parser(cmd); q.add_argument('--seconds', type=int, required=True)
         q.add_argument('--rate-per-node', type=int, default=RATE_PER_NODE,
                        help='offered synthetic load per runner; not a production limit')
-        if cmd == 'source': q.add_argument('--directory', required=True); q.add_argument('--cert', required=True); q.add_argument('--binary', required=True)
+        if cmd == 'source':
+            q.add_argument('--directory', required=True); q.add_argument('--cert', required=True); q.add_argument('--binary', required=True)
+            q.add_argument('--output', help='bounded first-runner workload evidence')
         if cmd == 'peer':
             q.add_argument('--contact', required=True); q.add_argument('--cert', required=True); q.add_argument('--binary', required=True)
             q.add_argument('--output', help='bounded synthetic JSON evidence file')
@@ -400,7 +457,10 @@ def main():
         if args.command == 'source':
             try: (Path(args.directory) / 'result').write_text('fail', encoding='ascii')
             except OSError: pass
-        note('The two-runner synthetic load did not complete at ' + STAGE + '; no workload, recovery or failover pass is established. Contact details and error text are withheld.', failure=True)
+        if args.command == 'peer':
+            try: record_incomplete_peer(args.output, STAGE)
+            except OSError: note('Could not save incomplete-run evidence.', failure=True)
+        note('The two-runner synthetic run did not complete at ' + STAGE + '; see recorded results for any assertions already evaluated. No failover pass is established. Contact details and error text are withheld.', failure=True)
         return 1
 
 
