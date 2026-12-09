@@ -23,7 +23,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'demo'))
+sys.path[:0] = [str(ROOT / 'demo'), str(ROOT / 'tools')]
 from engine import Engine, policy
 from postgres_engine import PostgresEngine, PostgresReplay, initialize, switch_policy, switch_schema
 from replay import ReplayUnavailable, SQLiteReplay
@@ -493,6 +493,29 @@ class DatabaseTests(unittest.TestCase):
         finally:
             holder.rollback(); holder.close()
         self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
+
+    def test_synthetic_wait_sampler_observes_held_guard_lock(self):
+        from postgres_wait_sampler import WaitSampler, validate
+        holder = connect()
+        sampler = WaitSampler(connect, interval=.05)
+        try:
+            holder.execute('SELECT last_time FROM archx_experimental_v1.guard WHERE id=1 FOR UPDATE')
+            sampler.start()
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(self.engine.check, BODY, PEER)
+                deadline = time.monotonic() + 1.5
+                while time.monotonic() < deadline and sampler.snapshot()['peaks']['active_lock'] == 0:
+                    time.sleep(.025)
+                observed = sampler.snapshot()
+                self.assertGreater(observed['peaks']['active_lock'], 0)
+                holder.rollback()
+                self.assertEqual(future.result(timeout=10)['decision'], 'allow')
+        finally:
+            holder.rollback(); holder.close(); sampler.stop()
+        observed = validate(sampler.snapshot())
+        self.assertTrue(observed['collector_stopped'])
+        self.assertGreater(observed['samples'], 0)
+        self.assertEqual(observed['failures'], 0)
 
     def test_state_clock_is_sampled_after_waiting_for_guard(self):
         holder = connect()
