@@ -58,6 +58,16 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(category, expected)
             self.assertNotIn('PRIVATE_MARKER', category)
 
+    def test_client_diagnostics_discard_private_text_and_bound_categories(self):
+        collector = e2e.ClientDiagnostics()
+        collector.consume(io.StringIO('ERR PRIVATE_MARKER websocket: bad handshake\n'
+                                      'ERR PRIVATE_MARKER failed to connect to origin\n'
+                                      'INFO PRIVATE_MARKER unrelated\n'
+                                      'ERR PRIVATE_MARKER no such host\n'))
+        observed = collector.snapshot()
+        self.assertEqual(observed, {'websocket_bad_handshake': 1, 'origin_connection_failed': 1, 'dns_failure': 1})
+        self.assertNotIn('PRIVATE_MARKER', json.dumps(observed))
+
     def test_synthetic_assertion_sequence(self):
         with tempfile.TemporaryDirectory() as tmp:
             cert = Path(tmp) / 'cert'; cert.write_bytes(b'synthetic certificate')

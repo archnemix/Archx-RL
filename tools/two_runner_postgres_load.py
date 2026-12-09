@@ -36,6 +36,7 @@ STAGE = 'startup'
 RATE_PER_NODE = 26
 CONNECTION_FAILURES = collections.Counter()
 LAST_MEASUREMENT = None
+CLIENT_DIAGNOSTICS = None
 
 
 def note(text, failure=False):
@@ -303,7 +304,8 @@ def source(args):
 
 
 def peer(args):
-    global STAGE, LAST_MEASUREMENT
+    global STAGE, LAST_MEASUREMENT, CLIENT_DIAGNOSTICS
+    CLIENT_DIAGNOSTICS = fixture.ClientDiagnostics()
     STAGE = 'encrypted rendezvous validation'
     contact = json.loads(Path(args.contact).read_text(encoding='utf-8'))
     hostname, password, secret, fingerprint = (contact[k] for k in ('hostname', 'password', 'secret', 'certificate_sha256'))
@@ -317,7 +319,7 @@ def peer(args):
     with tempfile.TemporaryDirectory() as tmp:
         try:
             STAGE = 'second runner relay startup'
-            proxy = fixture.start_client(args.binary, hostname, proxy_port)
+            proxy = fixture.start_client(args.binary, hostname, proxy_port, diagnostics=CLIENT_DIAGNOSTICS)
             def factory():
                 if proxy is None or proxy.poll() is not None:
                     raise RelayProcessExited('local relay stopped')
@@ -360,7 +362,7 @@ def peer(args):
             fixture.stop(proxy); proxy = None
             unavailable = call(port, 1)
             recovered = 'timeout'; recovery_started = time.monotonic()
-            proxy = fixture.start_client(args.binary, hostname, proxy_port)
+            proxy = fixture.start_client(args.binary, hostname, proxy_port, diagnostics=CLIENT_DIAGNOSTICS)
             while time.monotonic() - recovery_started < 30:
                 recovered = call(port, 2)
                 if recovered == 'allow': break
@@ -371,12 +373,16 @@ def peer(args):
             evidence.update({'completed_average_rps_including_partial_tail': throughput,
                              'allowed_average_rps_including_partial_tail': allowed_rate,
                              'relay_outage_outcome': unavailable, 'recovery_outcome': recovered,
-                             'recovery_seconds': recovery, 'workload_and_recovery_passed': valid})
+                             'recovery_seconds': recovery, 'workload_and_recovery_passed': valid,
+                             'client_relay_error_categories': CLIENT_DIAGNOSTICS.snapshot()})
             if args.output:
                 Path(args.output).write_text(json.dumps(evidence, indent=2, sort_keys=True) + '\n', encoding='utf-8')
             for label, observed in (('First', first), ('Second', second)):
                 counts = observed['decisions']
                 note(f"{label} runner: scheduled {observed['scheduled']}, completed {observed['completed']}, p95 {observed['p95_seconds']} s, duration {observed['wall_seconds']} s, start offset {observed['start_offset_seconds']} s; decisions: allow {counts.get('allow', 0)}, rate_limited {counts.get('rate_limited', 0)}, storage_error {counts.get('storage_error', 0)}, capacity_exceeded {counts.get('capacity_exceeded', 0)}, transport_error {counts.get('transport_error', 0)}, unexpected {counts.get('unexpected', 0)}, overload {counts.get('overload', 0)}.")
+            categories = evidence['client_relay_error_categories']
+            note('Client relay fixed error categories (including startup and injected outage, not a root-cause finding): ' +
+                 (', '.join(f'{key}={categories[key]}' for key in sorted(categories)) if categories else 'none observed') + '.')
             note(f"Offered {2 * args.rate_per_node} requests/s across two GitHub-hosted VMs; conservative combined completed {throughput} requests/s and allowed {allowed_rate} requests/s; stopped local relay outcome {unavailable}, recovery {recovered} in {recovery} s.")
             note('Synthetic test with two independent application VMs and one primary over a temporary public Cloudflare relay with verified PostgreSQL TLS. No primary failover, disaster recovery, production traffic, maximum-capacity or provider uptime guarantee is established.')
             note(('Workload and outage assertions passed' if valid else 'Workload or outage assertions failed') + ('; two-hour duration exercised.' if args.seconds >= 7200 else '; short run is not two-hour evidence.'), failure=not valid)
@@ -387,6 +393,7 @@ def peer(args):
         finally:
             if db: db.close()
             fixture.stop(service); fixture.stop(proxy)
+            CLIENT_DIAGNOSTICS.wait()
 
 
 def await_source(path, seconds):
@@ -430,6 +437,13 @@ def record_incomplete_peer(output, stage):
     # A failure while reporting back does not erase a completed assertion;
     # before evaluation the outcome is unknown, not an invented failure.
     data.setdefault('workload_and_recovery_passed', None)
+    if CLIENT_DIAGNOSTICS is not None:
+        data['client_relay_error_categories'] = CLIENT_DIAGNOSTICS.snapshot()
+        counts = data['client_relay_error_categories']
+        if counts:
+            note('Client relay fixed error categories: ' + ', '.join(f'{key}={counts[key]}' for key in sorted(counts)))
+        else:
+            note('Client relay fixed error categories: none observed.')
     path.write_text(json.dumps(data, indent=2, sort_keys=True) + '\n', encoding='utf-8')
 
 

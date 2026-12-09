@@ -17,6 +17,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -194,9 +195,60 @@ def source(args):
         if log: log.close()
 
 
-def start_client(binary, hostname, port):
+class ClientDiagnostics:
+    """Count fixed categories from private relay stderr; never retain raw text."""
+    CATEGORIES = ('websocket_bad_handshake', 'dns_failure', 'network_timeout',
+                  'connection_refused', 'certificate_failure', 'origin_connection_failed', 'other_error')
+
+    def __init__(self):
+        self._counts = {category: 0 for category in self.CATEGORIES}
+        self._lock = threading.Lock()
+        self._threads = []
+
+    def attach(self, stream):
+        thread = threading.Thread(target=self.consume, args=(stream,), daemon=True)
+        self._threads.append(thread)
+        thread.start()
+
+    def wait(self):
+        # Call only after stopping every attached relay process.
+        for thread in self._threads:
+            thread.join(timeout=2)
+
+    def consume(self, stream):
+        try:
+            while True:
+                text = stream.readline(4096)
+                if not text: break
+                value = text.lower()
+                if 'websocket: bad handshake' in value: category = 'websocket_bad_handshake'
+                elif 'no such host' in value or 'temporary failure in name resolution' in value: category = 'dns_failure'
+                elif 'i/o timeout' in value or 'deadline exceeded' in value: category = 'network_timeout'
+                elif 'connection refused' in value: category = 'connection_refused'
+                elif 'certificate signed by unknown authority' in value or 'certificate verify failed' in value: category = 'certificate_failure'
+                elif 'failed to connect to origin' in value: category = 'origin_connection_failed'
+                elif ' err ' in value or ' error=' in value: category = 'other_error'
+                else: continue
+                with self._lock:
+                    self._counts[category] = min(1000000, self._counts[category] + 1)
+        except (OSError, ValueError):
+            # Relay output is never surfaced, including stream error details.
+            pass
+        finally:
+            try: stream.close()
+            except OSError: pass
+
+    def snapshot(self):
+        with self._lock:
+            return {key: value for key, value in self._counts.items() if value}
+
+
+def start_client(binary, hostname, port, diagnostics=None):
     proc = subprocess.Popen([binary, 'access', 'tcp', '--hostname', hostname, '--url', '127.0.0.1:' + str(port)],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE if diagnostics is not None else subprocess.DEVNULL,
+                            text=True, encoding='utf-8', errors='replace')
+    if diagnostics is not None:
+        diagnostics.attach(proc.stderr)
     deadline = time.monotonic() + 25
     while time.monotonic() < deadline:
         if proc.poll() is not None: break

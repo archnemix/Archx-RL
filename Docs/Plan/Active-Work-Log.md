@@ -29,7 +29,8 @@ Read this before continuing work; update it after substantive changes or test at
 
 ## Latest work
 
-- Rechecked both issue bodies, PR state and the latest native/test results. Added this durable handoff and a repository instruction to read and update it. Added `tools/relay_evidence_report.py` with redaction tests and a GitHub workflow to extract fixed categories from five prior saved relay artifacts; the extraction workflow outcome must be checked rather than assumed. Local reporter tests passed.
+- Rechecked both issue bodies, PR state and the latest native/test results. Added this durable handoff and a repository instruction to read and update it. Added `tools/relay_evidence_report.py` with redaction tests and a GitHub workflow to extract fixed categories from five prior saved relay artifacts. [Extraction run 48350301074](https://github.com/archnemix/Archx-RL/actions/runs/48350301074) passed: four runs published a relay hostname on attempt 1; the other had two exited relay processes, category `other_or_unknown`. Hostname publication is not proof of working routing or TLS; it narrows the setup stage but does not explain the database errors.
+- Read the pinned relay client's upstream source: each TCP connection uses a WebSocket stream and logs origin connection errors that can contain private details. Added an in-memory, bounded, fixed-category stderr counter to the load peer, retaining no raw log text, so a new targeted run can distinguish observed WebSocket/DNS/timeout/origin errors from an unknown cause. Its counts include startup and any intentionally injected outage and are not proof of root cause. Local redaction/accounting tests passed; check fresh hosted results before making claims.
 
 ## Next actions
 

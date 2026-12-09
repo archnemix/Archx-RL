@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Evidence must report attempts without including untrusted raw diagnostics."""
+import io
 import json
 from pathlib import Path
 import sys
@@ -44,6 +45,13 @@ class AttemptEvidenceTests(unittest.TestCase):
             with patch.object(load, 'LAST_MEASUREMENT', {'workload_and_recovery_passed': True}):
                 load.record_incomplete_peer(output, 'peer result notification')
             self.assertTrue(json.loads(output.read_text())['workload_and_recovery_passed'])
+            collector = load.fixture.ClientDiagnostics()
+            collector.consume(io.StringIO('ERR PRIVATE_MARKER websocket: bad handshake\n'))
+            with patch.object(load, 'CLIENT_DIAGNOSTICS', collector), patch.object(load, 'note'):
+                load.record_incomplete_peer(output, 'verified TLS database connection')
+            saved = output.read_text()
+            self.assertEqual(json.loads(saved)['client_relay_error_categories'], {'websocket_bad_handshake': 1})
+            self.assertNotIn('PRIVATE_MARKER', saved)
 
 
 if __name__ == '__main__':
