@@ -102,6 +102,13 @@ def relay_failure_category(log_text):
     return 'other_or_unknown'
 
 
+def quick_tunnel_hostname(log_text):
+    """Read the URL from the provisioning success banner, not arbitrary URLs."""
+    match = re.search(r'Your (?:protected )?quick Tunnel has been created![\s\S]{0,1024}?'
+                      r'https://([a-z0-9-]{1,100}\.trycloudflare\.com)(?![a-z0-9.-])', log_text)
+    return match.group(1) if match else None
+
+
 def start_relay(binary, log_path):
     # Quick Tunnel provisioning can fail transiently. Retry with fresh ephemeral
     # processes, but never echo the log, endpoint, or exception details.
@@ -124,11 +131,11 @@ def start_relay(binary, log_path):
         while time.monotonic() < deadline:
             if proc.poll() is not None: break
             text = Path(log_path).read_text(encoding='utf-8', errors='replace')[-20000:]
-            found = re.search(r'https://([a-z0-9-]{1,100}\.trycloudflare\.com)', text)
+            found = quick_tunnel_hostname(text)
             if found:
                 diagnostics.append({'outcome': 'hostname_published'})
                 save_diagnostics()
-                return proc, log, found.group(1)
+                return proc, log, found
             time.sleep(.25)
         text = Path(log_path).read_text(encoding='utf-8', errors='replace')[-20000:]
         diagnostics.append({'outcome': 'process_exited' if proc.poll() is not None else 'hostname_timeout',

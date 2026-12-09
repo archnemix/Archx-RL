@@ -68,7 +68,7 @@ def connection_failure_category(exc):
     return 'other_or_unknown'
 
 
-def connect_with_retry(factory, timeout=30):
+def connect_with_retry(factory, timeout=120):
     # A Quick Tunnel can publish its hostname before its route is ready.
     # Count only verified TLS/authenticated connections; never log raw errors.
     deadline = time.monotonic() + timeout
@@ -270,7 +270,8 @@ def source(args):
         STAGE = 'first runner synchronization'
         with factory() as db:
             host = host_note('First', db)
-            deadline = time.monotonic() + 180
+            # Allow the peer's bounded DNS/TLS readiness retry and rendezvous.
+            deadline = time.monotonic() + 360
             while time.monotonic() < deadline:
                 row = db.execute('SELECT start_at FROM archx_load_control WHERE id=1').fetchone(); db.commit()
                 if row[0] is not None: break

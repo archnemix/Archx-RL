@@ -49,6 +49,14 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(len(diagnostic['attempts']), 2)
             self.assertEqual(diagnostic['attempts'][0]['outcome'], 'process_exited')
 
+    def test_extracts_only_success_banner_url(self):
+        log = ('Requesting https://api.trycloudflare.com/tunnel\n'
+               'Your quick Tunnel has been created! Visit it at (it may take some time to be reachable):\n'
+               '2026 INF | https://synthetic-example.trycloudflare.com |\n')
+        self.assertEqual(e2e.quick_tunnel_hostname(log), 'synthetic-example.trycloudflare.com')
+        self.assertIsNone(e2e.quick_tunnel_hostname('Requesting https://api.trycloudflare.com/tunnel'))
+        self.assertIsNone(e2e.quick_tunnel_hostname('Your quick Tunnel has been created!\nhttps://synthetic-example.trycloudflare.com.bad.example'))
+
     def test_relay_diagnostic_categories_do_not_retain_log_contents(self):
         for text, expected in [('PRIVATE_MARKER 429 Too Many Requests', 'http_429_observed'),
                                ('PRIVATE_MARKER no such host', 'dns_failure_observed'),
