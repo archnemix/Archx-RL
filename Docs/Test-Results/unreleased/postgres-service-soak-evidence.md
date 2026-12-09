@@ -80,6 +80,17 @@ The [52-offered/s attempt](https://github.com/archnemix/Archx-RL/actions/runs/48
 
 The [PostgreSQL research fixture](https://github.com/archnemix/Archx-RL/actions/runs/48372513003) on the same commit passed the new experimental schema upgrade/rollback tests, including the actual dropped-commit-response wire-proxy test, and its single-host short load. That validates the tested transition and injected fault, not safe general backup/restore or multi-primary failover.
 
+## Two-runner activity-sampling diagnostic
+
+On [`a8b57d9`](https://github.com/archnemix/Archx-RL/commit/a8b57d9e35e0f8a4323e45db7dd65ec4ea1473a8), both instrumented 70-second attempts failed. The sampler recorded only aggregate PostgreSQL activity state, not query text or the lock identity; its own observer and the test control connections are included. Its presence can affect timing. These observations show concurrent lock waits, not a definitive cause.
+
+| Run, offered rate | Outcomes | Full-second completed lowest / avg / peak | Full-second allowed lowest / avg / peak | p95 first / second | DB activity samples; active lock waiters |
+| --- | --- | --- | --- | --- | --- |
+| [48374862982](https://github.com/archnemix/Archx-RL/actions/runs/48374862982), 52/s | 53 allowed, 3,223 storage errors, 31 transport errors, 333 overloads | 0 / 33.735 / 54 | 0 / 0.541 / 26 | 5.013493 / 22.612487 s | 75 samples, zero sampling failures, peak 92, sum across samples 6,143 |
+| [48374863078](https://github.com/archnemix/Archx-RL/actions/runs/48374863078), 4/s | 27 allowed, 236 storage errors, 17 transport errors | 0 / 3.658 / 10 | 0 / 0.329 / 2 | 8.282017 / 10.009869 s | 77 samples, zero sampling failures, peak 27, sum across samples 1,479 |
+
+The 52/s run had 98 full seconds and one excluded partial-tail completion, none allowed; its injected relay recovery was 4.548 s. Its first VM reported AMD EPYC 7763, four logical CPUs and 16,367,492 KiB memory; its second reported Intel Xeon 6975P-C, four logical CPUs and 16,078,396 KiB memory. The 4/s run had 76 full seconds and two excluded partial-tail completions, both allowed; injected recovery was 4.349 s, and four fixed relay-host DNS failures were observed. Its first VM reported AMD EPYC 9V74, the second AMD EPYC 7763; each had four logical CPUs and 16,367,500 KiB memory. Both runs used Ubuntu 24.04.5, Python 3.12.16 and PostgreSQL 16.16 on the first VM. See each run for the sanitized evidence artifact and full tested paths. A separate pass at low offered load does not erase this failure, and neither peak is a capacity maximum.
+
 ## Separate GitHub-hosted runner jobs
 
 The [private-network prerequisite](https://github.com/archnemix/Archx-RL/actions/runs/47659849678) **failed**: two distinct GitHub-hosted runner jobs could not connect directly over their private networks. It did not run the application on both machines.
