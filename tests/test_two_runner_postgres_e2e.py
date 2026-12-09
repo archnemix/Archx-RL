@@ -65,8 +65,18 @@ class RunnerTests(unittest.TestCase):
                                       'INFO PRIVATE_MARKER unrelated\n'
                                       'ERR PRIVATE_MARKER no such host\n'))
         observed = collector.snapshot()
-        self.assertEqual(observed, {'websocket_bad_handshake': 1, 'origin_connection_failed': 1, 'dns_failure': 1})
+        self.assertEqual(observed, {'websocket_bad_handshake': 1, 'origin_connection_failed': 1, 'unknown_target_dns_failure': 1})
         self.assertNotIn('PRIVATE_MARKER', json.dumps(observed))
+
+    def test_client_dns_failure_classifies_only_lookup_target(self):
+        collector = e2e.ClientDiagnostics('secret-test.trycloudflare.com')
+        collector.consume(io.StringIO('ERR lookup secret-test.trycloudflare.com on 192.0.2.1:53: no such host\n'
+                                      'ERR origin=secret-test.trycloudflare.com lookup other.example on 192.0.2.1:53: no such host\n'
+                                      'ERR origin=secret-test.trycloudflare.com no such host\n'))
+        observed = collector.snapshot()
+        self.assertEqual(observed, {'relay_hostname_dns_failure': 1, 'other_dns_failure': 1, 'unknown_target_dns_failure': 1})
+        self.assertNotIn('secret-test', json.dumps(observed))
+        self.assertNotIn('192.0.2.1', json.dumps(observed))
 
     def test_synthetic_assertion_sequence(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -305,7 +305,6 @@ def source(args):
 
 def peer(args):
     global STAGE, LAST_MEASUREMENT, CLIENT_DIAGNOSTICS
-    CLIENT_DIAGNOSTICS = fixture.ClientDiagnostics()
     STAGE = 'encrypted rendezvous validation'
     contact = json.loads(Path(args.contact).read_text(encoding='utf-8'))
     hostname, password, secret, fingerprint = (contact[k] for k in ('hostname', 'password', 'secret', 'certificate_sha256'))
@@ -313,6 +312,7 @@ def peer(args):
             not re.fullmatch(r'[0-9a-f]{64}', secret) or not re.fullmatch(r'[0-9a-f]{64}', fingerprint) or
             not hmac.compare_digest(hashlib.sha256(Path(args.cert).read_bytes()).hexdigest(), fingerprint)):
         raise ValueError('invalid rendezvous')
+    CLIENT_DIAGNOSTICS = fixture.ClientDiagnostics(hostname)
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0)); proxy_port = sock.getsockname()[1]
     proxy = service = db = None

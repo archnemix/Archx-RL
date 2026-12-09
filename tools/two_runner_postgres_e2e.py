@@ -197,10 +197,14 @@ def source(args):
 
 class ClientDiagnostics:
     """Count fixed categories from private relay stderr; never retain raw text."""
-    CATEGORIES = ('websocket_bad_handshake', 'dns_failure', 'network_timeout',
-                  'connection_refused', 'certificate_failure', 'origin_connection_failed', 'other_error')
+    CATEGORIES = ('websocket_bad_handshake', 'relay_hostname_dns_failure', 'other_dns_failure',
+                  'unknown_target_dns_failure', 'network_timeout', 'connection_refused',
+                  'certificate_failure', 'origin_connection_failed', 'other_error')
 
-    def __init__(self):
+    def __init__(self, relay_hostname=None):
+        # The synthetic relay hostname remains in memory only and is never
+        # included in a diagnostic, even when it was the failed lookup target.
+        self._hostname = relay_hostname.lower() if relay_hostname else None
         self._counts = {category: 0 for category in self.CATEGORIES}
         self._lock = threading.Lock()
         self._threads = []
@@ -222,7 +226,16 @@ class ClientDiagnostics:
                 if not text: break
                 value = text.lower()
                 if 'websocket: bad handshake' in value: category = 'websocket_bad_handshake'
-                elif 'no such host' in value or 'temporary failure in name resolution' in value: category = 'dns_failure'
+                elif 'no such host' in value or 'temporary failure in name resolution' in value:
+                    # Go's resolver commonly emits "lookup NAME on ...: no such
+                    # host". Match only the lookup target, not an unrelated URL
+                    # elsewhere in the same log line. Unknown formats remain
+                    # unknown instead of guessing the failing name.
+                    found = re.search(r'lookup\s+([a-z0-9.-]+)(?:\s+on\s+[^\s]+)?:\s*(?:no such host|temporary failure in name resolution)', value)
+                    if found and self._hostname:
+                        category = 'relay_hostname_dns_failure' if found.group(1) == self._hostname else 'other_dns_failure'
+                    else:
+                        category = 'unknown_target_dns_failure'
                 elif 'i/o timeout' in value or 'deadline exceeded' in value: category = 'network_timeout'
                 elif 'connection refused' in value: category = 'connection_refused'
                 elif 'certificate signed by unknown authority' in value or 'certificate verify failed' in value: category = 'certificate_failure'
