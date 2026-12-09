@@ -1,0 +1,51 @@
+# Re-read only fixed, synthetic relay categories from prior workflow artifacts.
+name: Prior synthetic relay diagnostics
+on:
+  push:
+    paths:
+      - '.github/workflows/relay-diagnostic-evidence.yml'
+      - 'tools/relay_evidence_report.py'
+      - 'tests/test_relay_evidence_report.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  evidence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test redaction and bounded validation
+        run: python tests/test_relay_evidence_report.py
+      - name: Recover and validate saved relay categories
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -eu
+          mkdir "$RUNNER_TEMP/relay-evidence"
+          while read -r run name; do
+            mkdir "$RUNNER_TEMP/relay-evidence/$run"
+            if ! gh run download "$run" --name "$name" --dir "$RUNNER_TEMP/relay-evidence/$run" >/dev/null 2>&1; then
+              echo "::error::Could not download saved synthetic relay categories for run $run."
+              exit 1
+            fi
+            python tools/relay_evidence_report.py --input "$RUNNER_TEMP/relay-evidence/$run/relay-diagnostics.json" \
+              --source-run "$run" --output "$RUNNER_TEMP/relay-evidence-$run.json"
+          done <<'RUNS'
+          48104614683 two-runner-e2e-relay-diagnostics-48104614683-1
+          48104614492 two-runner-low-load-relay-diagnostics-48104614492-1
+          48104616028 two-runner-load-relay-diagnostics-48104616028-1
+          48104614700 two-runner-two-hour-relay-diagnostics-48104614700-1
+          48105553166 two-runner-e2e-relay-diagnostics-48105553166-1
+          RUNS
+      - name: Retain validated category summaries
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sanitized-prior-relay-categories-${{ github.run_id }}
+          path: ${{ runner.temp }}/relay-evidence-*.json
+          retention-days: 30
+          if-no-files-found: warn
