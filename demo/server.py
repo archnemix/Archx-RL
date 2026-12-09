@@ -166,6 +166,7 @@ def main():
     parser.add_argument('--initialize-db', action='store_true', help='explicitly create a new database; fails if the path already exists')
     parser.add_argument('--experimental-postgres', action='store_true', help='opt into the experimental shared PostgreSQL prototype (not for production)')
     parser.add_argument('--initialize-postgres', action='store_true', help='explicitly create a new experimental PostgreSQL schema')
+    parser.add_argument('--experimental-postgres-schema', type=int, choices=(1, 2), help='explicit experimental PostgreSQL schema version (default 1)')
     parser.add_argument('--initialize-replay', action='store_true', help='explicitly initialize or adopt replay state on an existing database; never use to repair missing state')
     parser.add_argument('--trusted-proxy',action='append',default=[],help='trusted proxy CIDR; must overwrite X-Forwarded-For with one client address')
     parser.add_argument('--sealed-private-key',help='private 32-byte hex key file; requires encrypted check requests')
@@ -188,6 +189,8 @@ def main():
         parser.error('--initialize-replay requires an existing --db and --sealed-private-key')
     if args.initialize_postgres and not args.experimental_postgres:
         parser.error('--initialize-postgres requires --experimental-postgres')
+    if args.experimental_postgres_schema is not None and not args.experimental_postgres:
+        parser.error('--experimental-postgres-schema requires --experimental-postgres')
     if args.experimental_postgres and (args.db or args.initialize_db or args.initialize_replay):
         parser.error('Choose either SQLite or the experimental PostgreSQL backend')
     try:
@@ -203,9 +206,10 @@ def main():
                 parser.error('Experimental PostgreSQL requires ARCHX_POSTGRES_DSN')
             def connect():
                 return psycopg.connect(dsn, connect_timeout=3)
+            schema_version = args.experimental_postgres_schema or 1
             if args.initialize_postgres:
-                initialize(connect, secret, settings)
-            engine = PostgresEngine(connect, settings, secret, geo=geo)
+                initialize(connect, secret, settings, schema_version=schema_version)
+            engine = PostgresEngine(connect, settings, secret, geo=geo, schema_version=schema_version)
         else:
             engine = (SQLiteEngine(args.db, settings, secret=secret, geo=geo,
                                    open_mode='create-new' if args.initialize_db else 'open-existing')

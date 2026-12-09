@@ -15,6 +15,7 @@ def main(argv=None):
     parser.add_argument('--preset', choices=('basic', 'standard', 'hard'), default='basic')
     parser.add_argument('--config', required=True, help='current JSON policy override')
     parser.add_argument('--target-config', required=True, help='target JSON policy override')
+    parser.add_argument('--schema-version', type=int, choices=(1, 2), default=1)
     parser.add_argument('--allow-weakening', action='store_true')
     args = parser.parse_args(argv)
     if not args.confirm_offline:
@@ -29,7 +30,7 @@ def main(argv=None):
         current = policy(args.preset, parse_json(Path(args.config).read_bytes()))
         target = policy(args.preset, parse_json(Path(args.target_config).read_bytes()))
         def connect(): return psycopg.connect(dsn, connect_timeout=3)
-        engine = PostgresEngine(connect, current, secret)
+        engine = PostgresEngine(connect, current, secret, schema_version=args.schema_version)
         switch_policy(engine, target, allow_weakening=args.allow_weakening)
     except Exception:
         # A commit may already have succeeded. Do not leak DSNs, file paths,

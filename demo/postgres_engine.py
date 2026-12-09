@@ -2,8 +2,9 @@
 
 This is NOT a production backend: it requires a single, correctly fenced and
 non-rollbackable PostgreSQL primary, trusted DB and operators, authenticated
-transport and coordinated clocks. It has no failover, migrations, safe restore
-or distributed business-operation transaction. See Docs/Research/PostgreSQL-Engine.md.
+transport and coordinated clocks. It has narrow experimental policy/schema
+transitions but no safe failover, general restore or distributed business-operation
+transaction. See Docs/Research/PostgreSQL-Engine.md.
 """
 import copy
 import math
@@ -33,7 +34,7 @@ _DDL = (
 )
 
 
-def _settings(secret, settings, max_entries, ttl, capacity, per_peer):
+def _settings(secret, settings, max_entries, ttl, capacity, per_peer, schema_version=1):
     if not isinstance(secret, bytes) or len(secret) < 32:
         raise ValueError('Persistent secret must be at least 32 bytes')
     if not isinstance(settings, dict) or not isinstance(settings.get('name'), str):
@@ -47,8 +48,10 @@ def _settings(secret, settings, max_entries, ttl, capacity, per_peer):
         raise ValueError('Invalid replay TTL')
     if type(capacity) is not int or type(per_peer) is not int or not 1 <= per_peer <= capacity <= 1000000:
         raise ValueError('Invalid replay capacity')
+    if type(schema_version) is not int or schema_version not in (1, 2):
+        raise ValueError('Unsupported experimental PostgreSQL schema version')
     checks = persistent_checks(secret, settings)
-    checks['schema'] = 'postgres-experimental-v1'
+    checks['schema'] = 'postgres-experimental-v' + str(schema_version)
     checks.update(max_entries=str(max_entries), replay_ttl=str(ttl),
                   replay_capacity=str(capacity), replay_per_peer=str(per_peer))
     return checks
@@ -80,13 +83,13 @@ def _new_generation(previous=None):
     return value
 
 
-def initialize(connect, secret, settings, *, max_entries=10000, ttl=120, capacity=10000, per_peer=5):
+def initialize(connect, secret, settings, *, max_entries=10000, ttl=120, capacity=10000, per_peer=5, schema_version=1):
     """Explicitly create a fresh dedicated schema; never repair or overwrite one.
 
     The caller must supply a connection factory using a dedicated trusted DB.
     A failed commit is ambiguous: inspect out-of-band before trying again.
     """
-    checks = _settings(secret, settings, max_entries, ttl, capacity, per_peer)
+    checks = _settings(secret, settings, max_entries, ttl, capacity, per_peer, schema_version)
     checks['generation'] = _new_generation()
     con = None
     try:
@@ -100,6 +103,8 @@ def initialize(connect, secret, settings, *, max_entries=10000, ttl=120, capacit
         con.execute('SET LOCAL search_path TO ' + _SCHEMA)
         for statement in _DDL:
             con.execute(statement)
+        if schema_version == 2:
+            con.execute('ALTER TABLE windows ADD CONSTRAINT windows_count_nonnegative CHECK (count >= 0)')
         con.execute('INSERT INTO guard(id, last_time) VALUES (1, NULL)')
         with con.cursor() as cur:
             cur.executemany('INSERT INTO meta(name,value) VALUES (%s,%s)', list(checks.items()))
@@ -181,9 +186,10 @@ class PostgresEngine(Engine):
         return Engine._storage_error(self)
 
     def __init__(self, connect, settings, secret, *, max_entries=10000, ttl=120,
-                 capacity=10000, per_peer=5, geo=None, metrics=None):
+                 capacity=10000, per_peer=5, geo=None, metrics=None, schema_version=1):
         if not callable(connect): raise ValueError('Connection factory required')
-        self._checks = _settings(secret, settings, max_entries, ttl, capacity, per_peer)
+        self._checks = _settings(secret, settings, max_entries, ttl, capacity, per_peer, schema_version)
+        self.schema_version = schema_version
         self._generation = None
         self._identity = None
         self._factory = connect
@@ -230,7 +236,7 @@ class PostgresEngine(Engine):
             raise sqlite3.DatabaseError('Experimental PostgreSQL state unavailable')
         try:
             current = _settings(self.secret, self.settings, self.max_entries, self.ttl,
-                                self.replay_capacity, self.replay_per_peer)
+                                self.replay_capacity, self.replay_per_peer, self.schema_version)
         except (ValueError, TypeError, KeyError):
             raise sqlite3.DatabaseError('Experimental PostgreSQL metadata mismatch') from None
         # This read is deliberately issued AFTER acquiring the guard: sampling
@@ -240,8 +246,12 @@ class PostgresEngine(Engine):
                           'pg_is_in_recovery(), '
                           '(SELECT system_identifier::text FROM pg_control_system()), '
                           'pg_walfile_name(pg_current_wal_lsn()), '
-                          'EXTRACT(EPOCH FROM clock_timestamp())::double precision').fetchone()
-        metadata, recovery, system, walfile, now = row
+                          'EXTRACT(EPOCH FROM clock_timestamp())::double precision, '
+                          "(SELECT COALESCE(jsonb_agg(jsonb_build_array(contype, convalidated, "
+                          "pg_get_constraintdef(oid))), '[]'::jsonb) FROM pg_constraint "
+                          "WHERE conrelid = 'archx_experimental_v1.windows'::regclass "
+                          "AND conname = 'windows_count_nonnegative')").fetchone()
+        metadata, recovery, system, walfile, now, constraints = row
         if not isinstance(metadata, dict):
             raise sqlite3.DatabaseError('Experimental PostgreSQL metadata unavailable')
         generation = metadata.pop('generation', None)
@@ -251,7 +261,8 @@ class PostgresEngine(Engine):
                 any(c not in '0123456789abcdef' for c in generation) or
                 (self._generation is not None and generation != self._generation) or
                 (self._identity is not None and identity != self._identity) or identity != recorded_identity or
-                current != self._checks or metadata != self._checks):
+                current != self._checks or metadata != self._checks or
+                constraints != ([] if self.schema_version == 1 else [['c', True, 'CHECK ((count >= 0))']])):
             raise sqlite3.DatabaseError('Experimental PostgreSQL metadata or primary timeline mismatch')
         self._generation, self._identity = generation, identity
         last = guard[0]
@@ -286,13 +297,51 @@ def switch_policy(engine, target, *, allow_weakening=False):
                                            new['ip_challenge_after'] > old['ip_challenge_after']):
             raise ValueError('IP challenge cannot be weakened')
     updated = _settings(engine.secret, new, engine.max_entries, engine.ttl,
-                        engine.replay_capacity, engine.replay_per_peer)
+                        engine.replay_capacity, engine.replay_per_peer, engine.schema_version)
     con = engine.connect()
     try:
         engine._begin_writer(con)
         generation = _new_generation(engine._generation)
         if con.execute('UPDATE meta SET value=? WHERE name=?', (updated['policy_check'], 'policy_check')).rowcount != 1:
             raise sqlite3.DatabaseError('Experimental PostgreSQL policy metadata missing')
+        if con.execute('UPDATE meta SET value=? WHERE name=?', (generation, 'generation')).rowcount != 1:
+            raise sqlite3.DatabaseError('Experimental PostgreSQL generation missing')
+        expected = dict(updated, generation=generation, cluster_system=engine._identity[0],
+                        cluster_timeline=engine._identity[1])
+        if dict(con.execute('SELECT name,value FROM meta').fetchall()) != expected:
+            raise sqlite3.DatabaseError('Experimental PostgreSQL metadata mismatch')
+        con.commit()
+    except BaseException:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+
+
+def switch_schema(engine, target_version):
+    """Offline, transactional experimental v1<->v2 schema transition.
+
+    V2 adds a validated non-negative quota-count constraint; neither direction
+    deletes policy, windows, observations or replay. Stop and drain ALL writers,
+    including older versions. Generation changes invalidate preexisting workers.
+    This is not backup restoration or an independent failover fence. A failed
+    COMMIT can be ambiguous and must be inspected while writers remain stopped.
+    """
+    if (type(engine) is not PostgresEngine or type(target_version) is not int or
+            target_version not in (1, 2) or target_version == engine.schema_version):
+        raise ValueError('Explicit supported source and different target schema required')
+    updated = _settings(engine.secret, engine.settings, engine.max_entries, engine.ttl,
+                        engine.replay_capacity, engine.replay_per_peer, target_version)
+    con = engine.connect()
+    try:
+        engine._begin_writer(con)
+        generation = _new_generation(engine._generation)
+        if target_version == 2:
+            con.execute('ALTER TABLE windows ADD CONSTRAINT windows_count_nonnegative CHECK (count >= 0)')
+        else:
+            con.execute('ALTER TABLE windows DROP CONSTRAINT windows_count_nonnegative')
+        if con.execute('UPDATE meta SET value=? WHERE name=?', (updated['schema'], 'schema')).rowcount != 1:
+            raise sqlite3.DatabaseError('Experimental PostgreSQL schema metadata missing')
         if con.execute('UPDATE meta SET value=? WHERE name=?', (generation, 'generation')).rowcount != 1:
             raise sqlite3.DatabaseError('Experimental PostgreSQL generation missing')
         expected = dict(updated, generation=generation, cluster_system=engine._identity[0],

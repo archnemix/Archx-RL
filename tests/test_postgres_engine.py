@@ -25,7 +25,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'demo'))
 from engine import Engine, policy
-from postgres_engine import PostgresEngine, PostgresReplay, initialize, switch_policy
+from postgres_engine import PostgresEngine, PostgresReplay, initialize, switch_policy, switch_schema
 from replay import ReplayUnavailable, SQLiteReplay
 from service import RequestService
 from signal_validation import synthetic_signal
@@ -91,6 +91,10 @@ class OfflineTests(unittest.TestCase):
         self.assertNotIn('private-marker', str(err.exception))
         with self.assertRaises(sqlite3.DatabaseError) as err: PostgresEngine(down, SETTINGS, SECRET)
         self.assertNotIn('private-marker', str(err.exception))
+        for version in (0, 3, True, '2'):
+            with self.subTest(version=version):
+                with self.assertRaises(ValueError): initialize(down, SECRET, SETTINGS, schema_version=version)
+                with self.assertRaises(ValueError): PostgresEngine(down, SETTINGS, SECRET, schema_version=version)
 
 
 @unittest.skipUnless(os.environ.get('ARCHX_ENABLE_POSTGRES_ENGINE') == '1', 'isolated PostgreSQL fixture not enabled')
@@ -220,6 +224,139 @@ class DatabaseTests(unittest.TestCase):
             return all(state.get(key, 0) == count for key, count in actual.items())
         self.assertTrue(any(valid(order) for order in permutations(range(len(calls)))),
                         'concurrent results did not match any real-time-compatible counter history')
+
+    def test_schema_upgrade_restart_rollback_preserves_quota_and_replay(self):
+        old = PostgresEngine(connect, SETTINGS, SECRET)
+        replay = PostgresReplay(old)
+        pending, used = replay.issue(PEER), replay.issue(PEER)
+        self.assertTrue(replay.consume(used, PEER))
+        self.assertEqual(old.check(BODY, PEER)['decision'], 'allow')
+        self.assertEqual(old.check(BODY, PEER)['decision'], 'allow')
+        switch_schema(self.engine, 2)
+        self.assertEqual(old.check(BODY, PEER)['decision'], 'storage_error')
+        with self.assertRaises(ReplayUnavailable): replay.consume(pending, PEER)
+        with self.assertRaises(sqlite3.DatabaseError): PostgresEngine(connect, SETTINGS, SECRET)
+        current = PostgresEngine(connect, SETTINGS, SECRET, schema_version=2)
+        new_replay = PostgresReplay(current)
+        self.assertFalse(new_replay.consume(used, PEER))
+        self.assertTrue(new_replay.consume(pending, PEER))
+        self.assertEqual(current.check(BODY, PEER)['decision'], 'allow')
+        from psycopg.errors import CheckViolation
+        with self.assertRaises(CheckViolation):
+            with connect() as db:
+                db.execute('UPDATE archx_experimental_v1.windows SET count=-1')
+        switch_schema(current, 1)
+        self.assertEqual(current.check(BODY, PEER)['decision'], 'storage_error')
+        self.assertEqual(old.check(BODY, PEER)['decision'], 'storage_error')
+        restored = PostgresEngine(connect, SETTINGS, SECRET)
+        self.assertFalse(PostgresReplay(restored).consume(pending, PEER))
+        self.assertEqual(restored.check(BODY, PEER)['decision'], 'allow')
+        self.assertEqual(restored.check(BODY, PEER)['decision'], 'allow')
+        self.assertEqual(restored.check(BODY, PEER)['decision'], 'rate_limited')
+
+    def test_schema_v2_policy_transition_keeps_schema_and_quota(self):
+        self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
+        switch_schema(self.engine, 2)
+        current = PostgresEngine(connect, SETTINGS, SECRET, schema_version=2)
+        tightened = policy(override={'max_requests': 2, 'history_seconds': 60})
+        switch_policy(current, tightened)
+        self.assertEqual(current.check(BODY, PEER)['decision'], 'storage_error')
+        restarted = PostgresEngine(connect, tightened, SECRET, schema_version=2)
+        self.assertEqual(restarted.check(BODY, PEER)['decision'], 'allow')
+        self.assertEqual(restarted.check(BODY, PEER)['decision'], 'rate_limited')
+        with self.assertRaises(sqlite3.DatabaseError): PostgresEngine(connect, tightened, SECRET)
+
+    def test_schema_mismatch_and_invalid_rows_fail_without_reset(self):
+        self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
+        with connect() as db:
+            db.execute('UPDATE archx_experimental_v1.windows SET count=-1')
+        with self.assertRaises(sqlite3.DatabaseError): switch_schema(self.engine, 2)
+        with connect() as db:
+            self.assertEqual(db.execute('SELECT min(count) FROM archx_experimental_v1.windows').fetchone()[0], -1)
+            self.assertEqual(db.execute("SELECT value FROM archx_experimental_v1.meta WHERE name='schema'").fetchone()[0], 'postgres-experimental-v1')
+        with connect() as db: db.execute('UPDATE archx_experimental_v1.windows SET count=1')
+        switch_schema(self.engine, 2)
+        current = PostgresEngine(connect, SETTINGS, SECRET, schema_version=2)
+        with connect() as db: db.execute('ALTER TABLE archx_experimental_v1.windows DROP CONSTRAINT windows_count_nonnegative')
+        self.assertEqual(current.check(BODY, PEER)['decision'], 'storage_error')
+        with self.assertRaises(sqlite3.DatabaseError): PostgresEngine(connect, SETTINGS, SECRET, schema_version=2)
+        with self.assertRaises(sqlite3.DatabaseError): PostgresEngine(connect, SETTINGS, SECRET)
+        with connect() as db:
+            self.assertEqual(db.execute('SELECT max(count) FROM archx_experimental_v1.windows').fetchone()[0], 1)
+
+    def test_schema_migration_random_failure_rolls_back_and_new_v2_initializes(self):
+        self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
+        with patch('postgres_engine.secrets.token_hex', return_value='invalid'):
+            with self.assertRaises(ValueError): switch_schema(self.engine, 2)
+        self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
+        with self.assertRaises(sqlite3.DatabaseError): PostgresEngine(connect, SETTINGS, SECRET, schema_version=2)
+        with connect() as db: db.execute('DROP SCHEMA archx_experimental_v1 CASCADE')
+        initialize(connect, SECRET, SETTINGS, schema_version=2)
+        new = PostgresEngine(connect, SETTINGS, SECRET, schema_version=2)
+        self.assertEqual(new.check(BODY, PEER)['decision'], 'allow')
+        with self.assertRaises(ValueError): switch_schema(new, 2)
+        with self.assertRaises(ValueError): switch_schema(new, True)
+
+    def test_schema_admin_cli_explicit_transition_and_rollback(self):
+        socket_dir = os.environ.get('ARCHX_TEST_POSTGRES_SOCKET')
+        dsn = (f'host={socket_dir} dbname=postgres user=postgres' if socket_dir else
+               f"host=127.0.0.1 port={int(os.environ.get('ARCHX_TEST_POSTGRES_PORT', '5432'))} "
+               'dbname=archx_test user=archx_test password=synthetic-test-only')
+        env = dict(os.environ, ARCHX_POSTGRES_DSN=dsn, ARCHX_DEMO_SECRET=SECRET.decode())
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'policy.json'
+            config.write_text(json.dumps({'max_requests': 5, 'history_seconds': 60}))
+            def admin(source, target, offline=True):
+                args = [sys.executable, str(ROOT / 'demo/postgres_schema_admin.py'), '--config', str(config),
+                        '--source', str(source), '--target', str(target)]
+                if offline: args.append('--confirm-offline')
+                result = subprocess.run(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=20)
+                self.assertNotIn(SECRET.decode(), result.stdout + result.stderr)
+                self.assertNotIn(dsn, result.stdout + result.stderr)
+                self.assertNotIn(directory, result.stdout + result.stderr)
+                return result.returncode
+            self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
+            self.assertNotEqual(admin(1, 2, offline=False), 0)
+            self.assertEqual(admin(1, 2), 0)
+            self.assertNotEqual(admin(1, 2), 0)
+            self.assertEqual(PostgresEngine(connect, SETTINGS, SECRET, schema_version=2).check(BODY, PEER)['decision'], 'allow')
+            self.assertEqual(admin(2, 1), 0)
+            self.assertEqual(PostgresEngine(connect, SETTINGS, SECRET).check(BODY, PEER)['decision'], 'allow')
+
+    def test_schema_migration_lost_commit_response_is_ambiguous(self):
+        class LostResponse:
+            def __init__(self): self.connection = connect()
+            def __getattr__(self, name): return getattr(self.connection, name)
+            def commit(self):
+                self.connection.commit()
+                raise ConnectionError('synthetic lost schema commit response')
+        self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
+        self.engine._factory = LostResponse
+        with self.assertRaises(sqlite3.DatabaseError): switch_schema(self.engine, 2)
+        self.engine._factory = connect
+        with self.assertRaises(sqlite3.DatabaseError): PostgresEngine(connect, SETTINGS, SECRET)
+        current = PostgresEngine(connect, SETTINGS, SECRET, schema_version=2)
+        self.assertEqual(current.check(BODY, PEER)['decision'], 'allow')
+        with connect() as db:
+            self.assertEqual(db.execute('SELECT max(count) FROM archx_experimental_v1.windows').fetchone()[0], 2)
+
+    @unittest.skipIf(os.environ.get('ARCHX_TEST_POSTGRES_SOCKET'), 'wire proxy requires loopback TCP fixture')
+    def test_schema_migration_actual_lost_commit_response(self):
+        from postgres_commit_drop_proxy import CommitDropProxy
+        import psycopg
+        self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
+        port = int(os.environ.get('ARCHX_TEST_POSTGRES_PORT', '5432'))
+        with CommitDropProxy(port) as proxy:
+            self.engine._factory = lambda: psycopg.connect(
+                host='127.0.0.1', port=proxy.port, user='archx_test',
+                password='synthetic-test-only', dbname='archx_test', sslmode='disable', connect_timeout=3)
+            with self.assertRaises(sqlite3.DatabaseError): switch_schema(self.engine, 2)
+        self.engine._factory = connect
+        with self.assertRaises(sqlite3.DatabaseError): PostgresEngine(connect, SETTINGS, SECRET)
+        current = PostgresEngine(connect, SETTINGS, SECRET, schema_version=2)
+        self.assertEqual(current.check(BODY, PEER)['decision'], 'allow')
+        with connect() as db:
+            self.assertEqual(db.execute('SELECT max(count) FROM archx_experimental_v1.windows').fetchone()[0], 2)
 
     def test_policy_migration_restart_rollback_and_stale_workers(self):
         tightened = policy(override={'max_requests': 2, 'history_seconds': 60})
@@ -423,6 +560,14 @@ class DatabaseTests(unittest.TestCase):
                 server.main()
             self.assertEqual(FakeServer.last.storage_mode, 'postgres-experimental')
             self.assertIsInstance(FakeServer.last.replay, PostgresReplay)
+            self.assertEqual(FakeServer.last.engine.check(BODY, PEER)['decision'], 'allow')
+            switch_schema(self.engine, 2)
+            with patch.object(sys, 'argv', args + ['--experimental-postgres-schema', '2']), patch.dict(os.environ, env), \
+                    patch.object(server, 'BoundedDemoServer', FakeServer), \
+                    patch.object(server, 'read_key', return_value=bytes(range(32))), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                server.main()
+            self.assertEqual(FakeServer.last.engine.schema_version, 2)
             self.assertEqual(FakeServer.last.engine.check(BODY, PEER)['decision'], 'allow')
 
     def test_two_actual_demo_server_processes(self):
