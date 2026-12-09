@@ -8,6 +8,11 @@ on:
   push:
     paths:
       - '.github/workflows/two-runner-postgres-two-hour.yml'
+      - 'demo/postgres_engine.py'
+      - 'demo/server.py'
+      - 'tools/two_runner_postgres_load.py'
+      - 'tools/two_runner_postgres_e2e.py'
+      - 'tools/postgres_service_soak.py'
   workflow_dispatch:
 permissions:
   contents: read
