@@ -116,6 +116,7 @@ python3 tests/test_postgres_soak_report.py
 python3 tests/test_two_runner_network_probe.py
 python3 tests/test_two_runner_postgres_e2e.py
 python3 tests/test_two_runner_postgres_load.py
+python3 tests/test_postgres_wait_sampler.py
 python3 tests/test_two_runner_attempt_evidence.py
 python3 tests/test_relay_evidence_report.py
 python3 tests/test_replay_clock_faults.py

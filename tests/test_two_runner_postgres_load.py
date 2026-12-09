@@ -48,6 +48,8 @@ class LoadTests(unittest.TestCase):
         with self.assertRaises(ValueError): load.read_json(json.dumps(bad))
         bad = result(); bad['p95_seconds'] = float('nan')
         with self.assertRaises(ValueError): load.read_json(json.dumps(bad))
+        bad = result(); bad['database_wait_samples'] = {'PRIVATE_MARKER': 1}
+        with self.assertRaises(ValueError): load.read_json(json.dumps(bad))
         with self.assertRaises(ValueError): load.read_json('x' * 9000)
 
     def test_connection_failure_categories_do_not_reveal_details(self):

@@ -29,6 +29,7 @@ from postgres_engine import initialize
 from engine import policy
 from postgres_service_soak import call
 from postgres_soak_report import hardware, sanitize_hardware
+from postgres_wait_sampler import WaitSampler, validate as validate_wait_samples
 
 OVERRIDE = {'max_requests': 10000, 'history_seconds': 60}
 SETTINGS = policy(override=OVERRIDE)
@@ -174,9 +175,12 @@ def read_json(value):
             sum(data['allowed_bins']) != decisions.get('allow', 0)):
         raise ValueError('inconsistent one-second bins')
     if not isinstance(data.get('runner', {}), dict): raise ValueError('invalid runner metadata')
-    return {**{key: data[key] for key in ('scheduled', 'completed', 'decisions', 'wall_seconds',
+    result = {**{key: data[key] for key in ('scheduled', 'completed', 'decisions', 'wall_seconds',
                                           'p95_seconds', 'start_offset_seconds', 'completed_bins', 'allowed_bins')},
-            'runner': sanitize_hardware(data.get('runner', {}))}
+              'runner': sanitize_hardware(data.get('runner', {}))}
+    if 'database_wait_samples' in data:
+        result['database_wait_samples'] = validate_wait_samples(data['database_wait_samples'])
+    return result
 
 
 def per_second_stats(first, second):
@@ -221,7 +225,8 @@ def measurement(first, second, seconds, rate, output):
                 'github_run_id': run_id if re.fullmatch(r'[0-9]{1,20}', run_id) else None,
                 'first_runner': first, 'second_runner': second, 'one_second_samples': samples,
                 'code_paths': ['tools/two_runner_postgres_load.py', 'tools/two_runner_postgres_e2e.py',
-                               'tools/postgres_service_soak.py', 'demo/server.py', 'demo/postgres_engine.py'],
+                               'tools/postgres_service_soak.py', 'tools/postgres_wait_sampler.py',
+                               'demo/server.py', 'demo/postgres_engine.py'],
                 'limitations': ['synthetic traffic; not peak capacity or production evidence',
                                 'two application VMs and one database primary via temporary public relay',
                                 'one-second buckets aligned approximately using PostgreSQL clock; include idle and drain seconds',
@@ -234,7 +239,7 @@ def measurement(first, second, seconds, rate, output):
     c, a = samples['completed'], samples['allowed']
     note(f"Combined requests per full second: completed lowest {c['minimum_rps']}, average {c['average_rps']}, peak {c['maximum_rps']}; allowed lowest {a['minimum_rps']}, average {a['average_rps']}, peak {a['maximum_rps']}; full seconds {samples['full_seconds']}; partial-tail completed {c['excluded_partial_tail']}, allowed {a['excluded_partial_tail']}.")
     if evidence['tested_commit']:
-        note(f"Tested commit {evidence['tested_commit']}; source paths: tools/two_runner_postgres_load.py, tools/two_runner_postgres_e2e.py, tools/postgres_service_soak.py, demo/server.py, demo/postgres_engine.py. Bins use approximate runner alignment, include idle and drain, and exclude the final partial second. Peak is not maximum capacity.")
+        note(f"Tested commit {evidence['tested_commit']}; source paths: tools/two_runner_postgres_load.py, tools/two_runner_postgres_e2e.py, tools/postgres_service_soak.py, tools/postgres_wait_sampler.py, demo/server.py, demo/postgres_engine.py. Bins use approximate runner alignment, include idle and drain, and exclude the final partial second. Peak is not maximum capacity.")
     return evidence
 
 
@@ -279,8 +284,14 @@ def source(args):
             else: raise TimeoutError('peer did not start')
             offset = timed_start(db, row[0])
             STAGE = 'first runner workload'
-            result = drive(service_port, args.seconds, 0, offset, args.rate_per_node)
+            sampler = WaitSampler(factory)
+            sampler.start()
+            try:
+                result = drive(service_port, args.seconds, 0, offset, args.rate_per_node)
+            finally:
+                sampler.stop()
             result['runner'] = host
+            result['database_wait_samples'] = sampler.snapshot()
             if args.output:
                 sha, run_id = os.environ.get('GITHUB_SHA', ''), os.environ.get('GITHUB_RUN_ID', '')
                 observed = {'schema': 1, 'completion': 'first_runner_workload_only',
@@ -378,6 +389,13 @@ def peer(args):
                              'client_relay_error_categories': CLIENT_DIAGNOSTICS.snapshot()})
             if args.output:
                 Path(args.output).write_text(json.dumps(evidence, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+            wait_samples = first.get('database_wait_samples')
+            if wait_samples:
+                note(f"Synthetic DB activity samples {wait_samples['samples']}, sample failures {wait_samples['failures']}, "
+                     f"collector stopped {wait_samples['collector_stopped']}; peak active Lock waiters "
+                     f"{wait_samples['peaks']['active_lock']}, summed active Lock observations "
+                     f"{wait_samples['sums']['active_lock']}. Includes observer/control connections; "
+                     'sampling can perturb load and does not identify queries or prove root cause.')
             for label, observed in (('First', first), ('Second', second)):
                 counts = observed['decisions']
                 note(f"{label} runner: scheduled {observed['scheduled']}, completed {observed['completed']}, p95 {observed['p95_seconds']} s, duration {observed['wall_seconds']} s, start offset {observed['start_offset_seconds']} s; decisions: allow {counts.get('allow', 0)}, rate_limited {counts.get('rate_limited', 0)}, storage_error {counts.get('storage_error', 0)}, capacity_exceeded {counts.get('capacity_exceeded', 0)}, transport_error {counts.get('transport_error', 0)}, unexpected {counts.get('unexpected', 0)}, overload {counts.get('overload', 0)}.")

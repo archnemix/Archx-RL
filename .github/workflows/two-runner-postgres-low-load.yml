@@ -9,6 +9,8 @@ on:
     paths:
       - '.github/workflows/two-runner-postgres-low-load.yml'
       - 'tools/two_runner_postgres_load.py'
+      - 'tools/postgres_wait_sampler.py'
+      - 'tests/test_postgres_wait_sampler.py'
       - 'tools/two_runner_attempt_evidence.py'
       - 'tests/test_two_runner_attempt_evidence.py'
       - 'tests/test_two_runner_postgres_load.py'
@@ -45,6 +47,7 @@ jobs:
           python -m pip install 'psycopg[binary]==3.3.9' -r demo/requirements-secure.txt
           python tests/test_two_runner_postgres_e2e.py
           python tests/test_two_runner_postgres_load.py
+          python tests/test_postgres_wait_sampler.py
           python tests/test_two_runner_attempt_evidence.py
           cd "$RUNNER_TEMP"
           gh release download 2026.12.0 --repo cloudflare/cloudflared --pattern cloudflared-linux-amd64 >/dev/null
@@ -181,6 +184,7 @@ jobs:
           python -m pip install 'psycopg[binary]==3.3.9' -r demo/requirements-secure.txt
           python tests/test_two_runner_postgres_e2e.py
           python tests/test_two_runner_postgres_load.py
+          python tests/test_postgres_wait_sampler.py
           python tests/test_two_runner_attempt_evidence.py
           cd "$RUNNER_TEMP"
           gh release download 2026.12.0 --repo cloudflare/cloudflared --pattern cloudflared-linux-amd64 >/dev/null
