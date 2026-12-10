@@ -67,6 +67,49 @@ class EmptySchemaMigrationTests(unittest.TestCase):
         result = old_open()
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
 
+    def test_offline_cli_upgrade_restart_refusal_and_historical_rollback(self):
+        root = Path(__file__).resolve().parents[1]
+        env = dict(os.environ, ARCHX_DEMO_SECRET=SECRET.decode())
+
+        def cli(source, target, *, offline=True, secret=SECRET, config=None):
+            cmd = [sys.executable, str(root / 'demo/sqlite_admin.py')]
+            if offline: cmd.append('--confirm-offline')
+            if config: cmd.extend(('--config', str(config)))
+            cmd.extend(('empty-schema', '--db', str(self.path), '--source', str(source), '--target', str(target)))
+            result = subprocess.run(cmd, env=dict(env, ARCHX_DEMO_SECRET=secret.decode()),
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=20)
+            self.assertNotIn(str(self.path.parent), result.stdout + result.stderr)
+            self.assertNotIn(secret.decode(), result.stdout + result.stderr)
+            return result.returncode
+
+        historical = root / 'tests/fixtures/historical_schema2'
+        script = ("from engine import policy; from sqlite_engine import SQLiteEngine; "
+                  "import sys; SQLiteEngine(sys.argv[1], policy(), "
+                  "b'synthetic-schema-migration-secret-0123')")
+        def historical_open():
+            return subprocess.run([sys.executable, '-c', script, str(self.path)], cwd=historical,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10).returncode
+
+        before = self.metadata()
+        wrong_policy = self.path.parent / 'different.json'
+        wrong_policy.write_text(json.dumps({'max_requests': 7}))
+        self.assertEqual(historical_open(), 0)
+        for options in ({'offline': False}, {'secret': b'x' * 32}, {'config': wrong_policy}):
+            self.assertNotEqual(cli(2, 3, **options), 0)
+            self.assertEqual(self.metadata(), before)
+        self.assertEqual(cli(2, 3), 0)
+        self.assertNotEqual(historical_open(), 0)
+        current = SQLiteEngine(self.path, SETTINGS, SECRET, open_mode='open-existing')
+        self.assertIsNone(current.reject_malformed('192.0.2.1'))
+        upgraded = self.metadata()
+        self.assertNotEqual(cli(3, 2), 0)
+        self.assertEqual(self.metadata(), upgraded)
+        self.assertTrue(SQLiteEngine(self.path, SETTINGS, SECRET, open_mode='open-existing').reset_ip_window('192.0.2.1'))
+        self.assertEqual(cli(3, 2), 0)
+        self.assertEqual(historical_open(), 0)
+        with self.assertRaises(ValueError):
+            SQLiteEngine(self.path, SETTINGS, SECRET, open_mode='open-existing')
+
     def test_upgrade_restart_refuse_rollback_with_state_then_empty_rollback(self):
         with self.assertRaises(ValueError): SQLiteEngine(self.path, SETTINGS, SECRET, open_mode='create-or-open')
         original = self.metadata()
