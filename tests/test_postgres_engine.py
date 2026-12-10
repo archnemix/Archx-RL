@@ -512,6 +512,29 @@ class DatabaseTests(unittest.TestCase):
             stalled.rollback()
             stalled.close()
 
+    def test_stalled_request_fails_closed_while_peer_recovers(self):
+        peer = PostgresEngine(connect, SETTINGS, SECRET)
+        original = self.engine._begin_writer
+        holding = threading.Event()
+
+        def stall_after_guard(con):
+            original(con)
+            holding.set()
+            time.sleep(3)
+
+        with patch.object(self.engine, '_begin_writer', side_effect=stall_after_guard):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                first = pool.submit(self.engine.check, BODY, PEER)
+                self.assertTrue(holding.wait(5))
+                # Start while the first transaction still owns the guard.
+                time.sleep(.5)
+                self.assertEqual(peer.check(BODY, PEER)['decision'], 'allow')
+                self.assertEqual(first.result(timeout=10)['decision'], 'storage_error')
+        with connect() as db:
+            counts = [row[0] for row in db.execute('SELECT count FROM archx_experimental_v1.windows')]
+        self.assertTrue(counts)
+        self.assertTrue(all(count == 1 for count in counts))
+
     def test_synthetic_wait_sampler_observes_held_guard_lock(self):
         from postgres_wait_sampler import WaitSampler, validate
         holder = connect()
