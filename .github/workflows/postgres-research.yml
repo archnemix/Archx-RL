@@ -5,6 +5,18 @@ on:
     paths:
       - '.github/workflows/postgres-research.yml'
       - 'tools/postgres_atomic_research.py'
+      - 'demo/postgres_engine.py'
+      - 'demo/postgres_admin.py'
+      - 'demo/postgres_schema_admin.py'
+      - 'demo/server.py'
+      - 'tools/postgres_service_soak.py'
+      - 'tools/postgres_soak_report.py'
+      - 'tools/postgres_wait_sampler.py'
+      - 'tests/test_postgres_wait_sampler.py'
+      - 'tests/test_postgres_soak_report.py'
+      - 'tools/postgres_saturation.py'
+      - 'tests/test_postgres_engine.py'
+      - 'tests/test_postgres_failover.py'
       - 'tests/test_postgres_atomic_research.py'
       - 'tests/postgres_history_model.py'
       - 'tests/postgres_commit_drop_proxy.py'
@@ -12,6 +24,18 @@ on:
     paths:
       - '.github/workflows/postgres-research.yml'
       - 'tools/postgres_atomic_research.py'
+      - 'demo/postgres_engine.py'
+      - 'demo/postgres_admin.py'
+      - 'demo/postgres_schema_admin.py'
+      - 'demo/server.py'
+      - 'tools/postgres_service_soak.py'
+      - 'tools/postgres_soak_report.py'
+      - 'tools/postgres_wait_sampler.py'
+      - 'tests/test_postgres_wait_sampler.py'
+      - 'tests/test_postgres_soak_report.py'
+      - 'tools/postgres_saturation.py'
+      - 'tests/test_postgres_engine.py'
+      - 'tests/test_postgres_failover.py'
       - 'tests/test_postgres_atomic_research.py'
       - 'tests/postgres_history_model.py'
       - 'tests/postgres_commit_drop_proxy.py'
@@ -32,7 +56,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install test-only PostgreSQL client
-        run: python -m pip install 'psycopg[binary]==3.3.9'
+        run: python -m pip install 'psycopg[binary]==3.3.9' -r demo/requirements-secure.txt
       - name: Initialize disposable local PostgreSQL fixture
         shell: bash
         run: |
@@ -46,3 +70,42 @@ jobs:
           ARCHX_ENABLE_POSTGRES_RESEARCH: '1'
           ARCHX_TEST_POSTGRES_PORT: '5432'
         run: python tests/test_postgres_atomic_research.py
+      - name: Exercise actual policy and replay over PostgreSQL
+        env:
+          ARCHX_ENABLE_POSTGRES_ENGINE: '1'
+          ARCHX_TEST_POSTGRES_PORT: '5432'
+        run: python tests/test_postgres_engine.py
+      - name: Synthetic 70-second HTTP churn, contention and recovery smoke
+        env:
+          ARCHX_ENABLE_POSTGRES_ENGINE: '1'
+          ARCHX_TEST_POSTGRES_PORT: '5432'
+        shell: bash
+        run: |
+          set -o pipefail
+          python tests/test_postgres_soak_report.py
+          python tools/postgres_soak_report.py --capture-hardware "$RUNNER_TEMP/archx-soak-hardware.json"
+          python tools/postgres_service_soak.py --seconds 70 --rate 52 | tee "$RUNNER_TEMP/archx-synthetic-soak.json"
+      - name: Publish short-soak specifications and observed throughput
+        if: always()
+        shell: bash
+        run: |
+          if [ -s "$RUNNER_TEMP/archx-synthetic-soak.json" ]; then
+            python tools/postgres_soak_report.py --result "$RUNNER_TEMP/archx-synthetic-soak.json" --hardware "$RUNNER_TEMP/archx-soak-hardware.json" --output "$RUNNER_TEMP/archx-soak-evidence.json"
+          else
+            echo '::warning::No completed synthetic short-soak result was available.'
+          fi
+      - name: Retain short-soak evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: synthetic-postgres-short-soak-${{ github.run_id }}
+          path: ${{ runner.temp }}/archx-soak-evidence.json
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Saturation and bounded recovery simulation
+        env:
+          ARCHX_ENABLE_POSTGRES_ENGINE: '1'
+          ARCHX_TEST_POSTGRES_PORT: '5432'
+        run: python tools/postgres_saturation.py
+      - name: Physical stale-promotion rejection and unsafe-marker-bypass test
+        run: ARCHX_ENABLE_PG_FAILOVER=1 ARCHX_PG_BIN="$(pg_config --bindir)" python tests/test_postgres_failover.py

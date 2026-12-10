@@ -1,0 +1,3 @@
+# Repository working instructions
+
+Before continuing work on the current release and issues #13 and #41, read `Docs/Plan/Active-Work-Log.md` and the relevant linked evidence. Check the current Git branch, working tree, issue state and current CI results rather than assuming the log is up to date. After substantive work, update that log with what was changed, attempted, actually observed and what remains. Keep it concise, distinguish a pass from an incomplete or failed attempt, and never include credentials, secret addresses, raw hardware identifiers, or raw logs. Do not reset or overwrite work without preserving it. GitHub run artifacts can expire; retain a sanitized summary and links in the log or linked evidence.

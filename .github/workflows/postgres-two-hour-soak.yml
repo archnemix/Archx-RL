@@ -1,0 +1,72 @@
+# Long synthetic test only. No real provider, credentials or personal data.
+name: Synthetic two-hour PostgreSQL service soak
+on:
+  push:
+    paths:
+      - '.github/workflows/postgres-two-hour-soak.yml'
+      - 'demo/postgres_engine.py'
+      - 'demo/server.py'
+      - 'tools/postgres_service_soak.py'
+      - 'tools/postgres_soak_report.py'
+      - 'tests/test_postgres_soak_report.py'
+permissions:
+  contents: read
+concurrency:
+  # Isolated disposable databases allow distinct revisions to run in parallel.
+  group: postgres-two-hour-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  synthetic-soak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 140
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Install synthetic test dependencies
+        run: python -m pip install 'psycopg[binary]==3.3.9' -r demo/requirements-secure.txt
+      - name: Create disposable PostgreSQL fixture
+        shell: bash
+        run: |
+          set -eu
+          sudo systemctl start postgresql.service
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -c "CREATE ROLE archx_test LOGIN PASSWORD 'synthetic-test-only'" >/dev/null
+          sudo -u postgres createdb -O archx_test archx_test
+      - name: Validate evidence reporting and record runner specifications
+        env:
+          ARCHX_ENABLE_POSTGRES_ENGINE: '1'
+          ARCHX_TEST_POSTGRES_PORT: '5432'
+        run: |
+          python tests/test_postgres_soak_report.py
+          python tools/postgres_soak_report.py --capture-hardware "$RUNNER_TEMP/archx-soak-hardware.json"
+      - name: Exercise two local HTTP processes for two hours
+        env:
+          ARCHX_ENABLE_POSTGRES_ENGINE: '1'
+          ARCHX_TEST_POSTGRES_PORT: '5432'
+        shell: bash
+        run: |
+          set -o pipefail
+          python tools/postgres_service_soak.py --seconds 7200 --rate 52 --require-selected-target | tee "$RUNNER_TEMP/archx-synthetic-soak.json"
+      - name: Publish bounded result and runner specifications
+        if: always()
+        shell: bash
+        run: |
+          if [ -s "$RUNNER_TEMP/archx-synthetic-soak.json" ]; then
+            python tools/postgres_soak_report.py --result "$RUNNER_TEMP/archx-synthetic-soak.json" --hardware "$RUNNER_TEMP/archx-soak-hardware.json" --output "$RUNNER_TEMP/archx-soak-evidence.json"
+          else
+            echo '::warning::No completed synthetic soak result was available.'
+          fi
+      - name: Retain sanitized aggregate results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: synthetic-postgres-two-hour-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/archx-synthetic-soak.json
+            ${{ runner.temp }}/archx-soak-hardware.json
+            ${{ runner.temp }}/archx-soak-evidence.json
+          retention-days: 30
+          if-no-files-found: warn

@@ -15,6 +15,8 @@ on:
       - 'src/**'
       - 'include/**'
       - 'demo/signal_validation.py'
+      - 'demo/postgres_engine.py'
+      - 'demo/engine.py'
       - 'demo/sealed_payload.py'
       - 'demo/security.py'
       - 'demo/requirements-secure.txt'
