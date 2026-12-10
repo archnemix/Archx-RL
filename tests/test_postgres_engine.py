@@ -494,6 +494,24 @@ class DatabaseTests(unittest.TestCase):
             holder.rollback(); holder.close()
         self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
 
+    def test_idle_writer_is_terminated_rollback_and_other_writer_recovers(self):
+        stalled = self.engine.connect()
+        try:
+            self.assertEqual(stalled.execute('SHOW idle_in_transaction_session_timeout').fetchone()[0], '2s')
+            self.engine._begin_writer(stalled)
+            stalled.execute("INSERT INTO windows(key,start,count) VALUES ('synthetic-idle', 1, 1)")
+            # Simulate a client that stops sending requests while holding the guard.
+            # The server must release the lock and roll back its uncommitted write.
+            time.sleep(3)
+            self.assertEqual(PostgresEngine(connect, SETTINGS, SECRET).check(BODY, PEER)['decision'], 'allow')
+            with self.assertRaises(sqlite3.DatabaseError):
+                stalled.execute('SELECT 1')
+            with connect() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM archx_experimental_v1.windows WHERE key='synthetic-idle'").fetchone()[0], 0)
+        finally:
+            stalled.rollback()
+            stalled.close()
+
     def test_synthetic_wait_sampler_observes_held_guard_lock(self):
         from postgres_wait_sampler import WaitSampler, validate
         holder = connect()

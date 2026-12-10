@@ -213,11 +213,14 @@ class PostgresEngine(Engine):
             raw = self._factory()
             if getattr(raw, 'autocommit', None) is not False or getattr(getattr(raw, 'info', None), 'transaction_status', None) != 0:
                 raise ValueError('A fresh transactional connection is required')
-            # Fixed, trusted SQL, sent as one simple-query batch. The values
-            # and transaction scope are unchanged; never interpolate input.
+            # A client stalled between statements must not indefinitely hold
+            # the global guard. PostgreSQL terminates idle transactions and
+            # rolls them back; active statements use the separate timeouts.
+            # Slow clients can therefore fail closed. Never interpolate input.
             raw.execute("SET LOCAL synchronous_commit = 'on'; "
                         "SET LOCAL lock_timeout = '2s'; "
                         "SET LOCAL statement_timeout = '5s'; "
+                        "SET LOCAL idle_in_transaction_session_timeout = '2s'; "
                         'SET LOCAL search_path TO ' + _SCHEMA)
             return _Connection(raw, self._local)
         except Exception:
