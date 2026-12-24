@@ -417,22 +417,44 @@ class DatabaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / 'policy.json'
             config.write_text(json.dumps({'max_requests': 5, 'history_seconds': 60}))
-            def admin(source, target, offline=True):
-                args = [sys.executable, str(ROOT / 'demo/postgres_schema_admin.py'), '--config', str(config),
+            def admin(source, target, offline=True, secret=SECRET, policy_config=config):
+                args = [sys.executable, str(ROOT / 'demo/postgres_schema_admin.py'), '--config', str(policy_config),
                         '--source', str(source), '--target', str(target)]
                 if offline: args.append('--confirm-offline')
-                result = subprocess.run(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=20)
-                self.assertNotIn(SECRET.decode(), result.stdout + result.stderr)
+                result = subprocess.run(args, env=dict(env, ARCHX_DEMO_SECRET=secret.decode()),
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=20)
+                self.assertNotIn(secret.decode(), result.stdout + result.stderr)
                 self.assertNotIn(dsn, result.stdout + result.stderr)
                 self.assertNotIn(directory, result.stdout + result.stderr)
                 return result.returncode
             self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
             self.assertNotEqual(admin(1, 2, offline=False), 0)
+            # Active quota and replay state plus mismatched secret and current
+            # policy inputs: refusals leave meta and windows untouched.
+            replay = PostgresReplay(self.engine)
+            pending, used = replay.issue(PEER), replay.issue(PEER)
+            self.assertTrue(replay.consume(used, PEER))
+            with connect() as db:
+                intact = (db.execute('SELECT name,value FROM archx_experimental_v1.meta ORDER BY name').fetchall(),
+                          db.execute('SELECT count(*) FROM archx_experimental_v1.windows').fetchone())
+            wrong = Path(directory) / 'wrong'
+            wrong.write_text(json.dumps({'max_requests': 7, 'history_seconds': 60}))
+            self.assertNotEqual(admin(1, 2, secret=b'x' * 32), 0)
+            self.assertNotEqual(admin(1, 2, policy_config=wrong), 0)
+            with connect() as db:
+                self.assertEqual(
+                    (db.execute('SELECT name,value FROM archx_experimental_v1.meta ORDER BY name').fetchall(),
+                     db.execute('SELECT count(*) FROM archx_experimental_v1.windows').fetchone()), intact)
             self.assertEqual(admin(1, 2), 0)
             self.assertNotEqual(admin(1, 2), 0)
-            self.assertEqual(PostgresEngine(connect, SETTINGS, SECRET, schema_version=2).check(BODY, PEER)['decision'], 'allow')
+            current = PostgresEngine(connect, SETTINGS, SECRET, schema_version=2)
+            self.assertEqual(current.check(BODY, PEER)['decision'], 'allow')
+            self.assertFalse(PostgresReplay(current).consume(used, PEER))
+            self.assertTrue(PostgresReplay(current).consume(pending, PEER))
             self.assertEqual(admin(2, 1), 0)
-            self.assertEqual(PostgresEngine(connect, SETTINGS, SECRET).check(BODY, PEER)['decision'], 'allow')
+            restored = PostgresEngine(connect, SETTINGS, SECRET)
+            self.assertEqual(restored.check(BODY, PEER)['decision'], 'allow')
+            self.assertFalse(PostgresReplay(restored).consume(pending, PEER))
 
     def test_schema_migration_lost_commit_response_is_ambiguous(self):
         class LostResponse:

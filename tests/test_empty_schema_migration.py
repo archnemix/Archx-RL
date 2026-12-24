@@ -94,6 +94,10 @@ class EmptySchemaMigrationTests(unittest.TestCase):
         wrong_policy = self.path.parent / 'different.json'
         wrong_policy.write_text(json.dumps({'max_requests': 7}))
         self.assertEqual(historical_open(), 0)
+        # Declaring a source version that does not match the store is refused
+        # without mutation, like the other mismatched inputs.
+        self.assertNotEqual(cli(3, 2), 0)
+        self.assertEqual(self.metadata(), before)
         for options in ({'offline': False}, {'secret': b'x' * 32}, {'config': wrong_policy}):
             self.assertNotEqual(cli(2, 3, **options), 0)
             self.assertEqual(self.metadata(), before)
