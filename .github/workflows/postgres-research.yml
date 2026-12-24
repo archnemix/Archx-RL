@@ -20,6 +20,9 @@ on:
       - 'tests/test_postgres_backup.py'
       - 'demo/postgres_backup.py'
       - 'demo/postgres_backup_admin.py'
+      - 'demo/fence.py'
+      - 'demo/fence_admin.py'
+      - 'tests/test_postgres_fence.py'
       - 'tests/test_postgres_atomic_research.py'
       - 'tests/postgres_history_model.py'
       - 'tests/postgres_commit_drop_proxy.py'
@@ -42,6 +45,9 @@ on:
       - 'tests/test_postgres_backup.py'
       - 'demo/postgres_backup.py'
       - 'demo/postgres_backup_admin.py'
+      - 'demo/fence.py'
+      - 'demo/fence_admin.py'
+      - 'tests/test_postgres_fence.py'
       - 'tests/test_postgres_atomic_research.py'
       - 'tests/postgres_history_model.py'
       - 'tests/postgres_commit_drop_proxy.py'
@@ -86,6 +92,11 @@ jobs:
           ARCHX_ENABLE_POSTGRES_ENGINE: '1'
           ARCHX_TEST_POSTGRES_PORT: '5432'
         run: python tests/test_postgres_backup.py
+      - name: Exercise the independent fencing authority
+        env:
+          ARCHX_ENABLE_POSTGRES_ENGINE: '1'
+          ARCHX_TEST_POSTGRES_PORT: '5432'
+        run: python tests/test_postgres_fence.py
       - name: Synthetic 70-second HTTP churn, contention and recovery smoke
         env:
           ARCHX_ENABLE_POSTGRES_ENGINE: '1'

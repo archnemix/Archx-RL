@@ -2,9 +2,11 @@
 
 This is NOT a production backend: it requires a single, correctly fenced and
 non-rollbackable PostgreSQL primary, trusted DB and operators, authenticated
-transport and coordinated clocks. It has narrow experimental policy/schema
-transitions but no safe failover, general restore or distributed business-operation
-transaction. See Docs/Research/PostgreSQL-Engine.md.
+transport and coordinated clocks. The optional independent fence
+(demo/fence.py) refuses restored, cloned or rolled-back state; it is not a
+failover or distributed-consensus mechanism. It has narrow experimental
+policy/schema transitions but no safe failover, general restore or
+distributed business-operation transaction. See Docs/Research/PostgreSQL-Engine.md.
 """
 import copy
 import math
@@ -68,7 +70,7 @@ def _validated_database_identity(recovery, system, walfile):
 
 
 def _database_identity(con):
-    """Recognize one cluster/timeline, not an independent failover fence."""
+    """Recognize one cluster/timeline; the independent fence is demo/fence.py."""
     row = con.execute('SELECT pg_is_in_recovery(), '
                       '(SELECT system_identifier::text FROM pg_control_system()), '
                       'pg_walfile_name(pg_current_wal_lsn())').fetchone()
@@ -127,8 +129,9 @@ class _Inserted:
 
 class _Connection:
     """Restricted translation of the policy engine's fixed internal SQL only."""
-    def __init__(self, raw, local):
+    def __init__(self, raw, local, before_commit=None):
         self.raw, self.local = raw, local
+        self.before_commit = before_commit
 
     def execute(self, sql, params=()):
         try:
@@ -151,6 +154,15 @@ class _Connection:
             raise sqlite3.DatabaseError('Experimental PostgreSQL storage unavailable') from None
 
     def commit(self):
+        # The independent fence record is appended BEFORE the database commit
+        # so the fence can only ever be ahead of the database, never behind
+        # it. A failure here rolls the database back and leaves the fence
+        # ahead; the next operation then refuses until an explicit rebind.
+        if self.before_commit is not None:
+            try:
+                self.before_commit(self)
+            except Exception:
+                raise sqlite3.DatabaseError('Experimental PostgreSQL fence unavailable') from None
         try: self.raw.commit()
         except Exception: raise sqlite3.DatabaseError('Experimental PostgreSQL commit unavailable') from None
 
@@ -204,12 +216,17 @@ class PostgresEngine(Engine):
         return Engine._storage_error(self)
 
     def __init__(self, connect, settings, secret, *, max_entries=10000, ttl=120,
-                 capacity=10000, per_peer=5, geo=None, metrics=None, schema_version=1):
+                 capacity=10000, per_peer=5, geo=None, metrics=None, schema_version=1,
+                 fence=None):
         if not callable(connect): raise ValueError('Connection factory required')
+        if fence is not None and not (callable(getattr(fence, 'tip', None)) and
+                                      callable(getattr(fence, 'append', None))):
+            raise ValueError('Fence store must expose tip() and append()')
         self._checks = _settings(secret, settings, max_entries, ttl, capacity, per_peer, schema_version)
         self.schema_version = schema_version
         self._generation = None
         self._identity = None
+        self._fence = fence
         self._factory = connect
         self._local = threading.local()
         Engine.__init__(self, settings=copy.deepcopy(settings), secret=secret, geo=geo,
@@ -217,10 +234,13 @@ class PostgresEngine(Engine):
                         clock=lambda: getattr(self._local, 'now', time.time()))
         self._clock_ref = self.clock
         self.ttl, self.replay_capacity, self.replay_per_peer = ttl, capacity, per_peer
-        # Opening never provisions, repairs or changes state.
+        # Opening never provisions, repairs or changes state. The warm-up
+        # probe skips fence enforcement so that constructing an engine never
+        # binds or advances the fence; an unbound store refuses real work
+        # until the operator runs rebind_fence.
         con = self.connect()
         try:
-            self._begin_writer(con)
+            self._begin_writer(con, _skip_fence=True)
             con.rollback()
         finally:
             con.close()
@@ -230,14 +250,22 @@ class PostgresEngine(Engine):
         try:
             raw = self._factory()
             prepare_connection(raw)
-            return _Connection(raw, self._local)
+            return _Connection(raw, self._local,
+                               before_commit=self._fence_commit if self._fence is not None else None)
         except Exception:
             if raw is not None:
                 try: raw.close()
                 except Exception: pass
             raise sqlite3.DatabaseError('Experimental PostgreSQL storage unavailable') from None
 
-    def _begin_writer(self, con):
+    def _fence_commit(self, con):
+        """Append the independent fence record, then carry its tip in meta."""
+        tip = self._fence.append('operation')
+        cur = con.execute('UPDATE meta SET value=? WHERE name=?', (tip, 'fence_tip'))
+        if cur.rowcount == 0:
+            con.execute('INSERT INTO meta(name,value) VALUES(?,?)', ('fence_tip', tip))
+
+    def _begin_writer(self, con, *, _skip_fence=False):
         started = time.perf_counter()
         try:
             guard = con.execute('SELECT last_time FROM guard WHERE id=? FOR UPDATE', (1,)).fetchone()
@@ -267,6 +295,7 @@ class PostgresEngine(Engine):
             raise sqlite3.DatabaseError('Experimental PostgreSQL metadata unavailable')
         generation = metadata.pop('generation', None)
         recorded_identity = (metadata.pop('cluster_system', None), metadata.pop('cluster_timeline', None))
+        fence_tip = metadata.pop('fence_tip', None)
         identity = _validated_database_identity(recovery, system, walfile)
         if (self.clock is not self._clock_ref or type(generation) is not str or len(generation) != 64 or
                 any(c not in '0123456789abcdef' for c in generation) or
@@ -275,6 +304,23 @@ class PostgresEngine(Engine):
                 current != self._checks or metadata != self._checks or
                 constraints != ([] if self.schema_version == 1 else [['c', True, 'CHECK ((count >= 0))']])):
             raise sqlite3.DatabaseError('Experimental PostgreSQL metadata or primary timeline mismatch')
+        # Independent fencing: the meta tip and the external fence chain tip
+        # are two witnesses that must agree. A restored, rolled-back, cloned
+        # or fence-less database disagrees and fails closed. Only the two
+        # explicit operator functions below may skip this, and they rewrite
+        # the stored tip as their entire effect.
+        if not _skip_fence:
+            if fence_tip is not None and self._fence is None:
+                raise sqlite3.DatabaseError('Experimental PostgreSQL fence mismatch')
+            if self._fence is not None:
+                if fence_tip is None:
+                    raise sqlite3.DatabaseError('Experimental PostgreSQL fence unavailable')
+                try:
+                    live_tip = self._fence.tip()
+                except (ValueError, OSError):
+                    raise sqlite3.DatabaseError('Experimental PostgreSQL fence unavailable') from None
+                if fence_tip != live_tip:
+                    raise sqlite3.DatabaseError('Experimental PostgreSQL fence mismatch')
         self._generation, self._identity = generation, identity
         last = guard[0]
         if (type(now) is not float or not math.isfinite(now) or now <= 0 or
@@ -282,6 +328,30 @@ class PostgresEngine(Engine):
             raise sqlite3.DatabaseError('Experimental PostgreSQL clock unavailable')
         con.execute('UPDATE guard SET last_time=? WHERE id=?', (now, 1))
         self._local.now = now
+
+
+def rebind_fence(engine):
+    """Explicitly bind or resynchronize the independent fence tip.
+
+    This is an operator action with two uses: binding a freshly fenced store
+    before its first fenced operation, and accepting the current fence tip
+    after an intentional state event (a restore, or a crash between the
+    external fence append and the database commit). It runs one guarded
+    transaction that skips only the fence comparison, then commits; the
+    commit hook appends a fresh record and stores the resulting tip. It does
+    not repair quota, history or replay rows and never runs implicitly.
+    """
+    if not isinstance(engine, PostgresEngine) or engine._fence is None:
+        raise ValueError('Fenced PostgreSQL engine required')
+    con = engine.connect()
+    try:
+        engine._begin_writer(con, _skip_fence=True)
+        con.commit()
+    except BaseException:
+        con.rollback()
+        raise
+    finally:
+        con.close()
 
 
 def _validate_maintenance_relations(con):

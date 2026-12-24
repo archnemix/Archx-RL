@@ -198,6 +198,11 @@ def create_backup(engine, backup_path, manifest_path):
             columns = ', '.join(_COLUMNS[name])
             rows[name] = [list(row) for row in con.execute(
                 f'SELECT {columns} FROM {_SCHEMA}.{name} ORDER BY {_ORDER[name]}').fetchall()]
+        # The independent fence tip never travels in a backup: a restored
+        # store must come back unbound and require an explicit operator
+        # rebind before any fenced operation, instead of silently inheriting
+        # a stale or forged fence relationship.
+        rows['meta'] = [row for row in rows['meta'] if row[0] != 'fence_tip']
         meta = dict(rows['meta'])
         expected = dict(engine._checks, generation=meta.get('generation'),
                         cluster_system=engine._identity[0],
