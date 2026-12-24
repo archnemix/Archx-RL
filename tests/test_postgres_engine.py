@@ -266,6 +266,49 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(restarted.check(BODY, PEER)['decision'], 'rate_limited')
         with self.assertRaises(sqlite3.DatabaseError): PostgresEngine(connect, tightened, SECRET)
 
+    def test_schema_v2_policy_cli_roundtrip_retains_quota_and_replay(self):
+        socket_dir = os.environ.get('ARCHX_TEST_POSTGRES_SOCKET')
+        dsn = (f'host={socket_dir} dbname=postgres user=postgres' if socket_dir else
+               f"host=127.0.0.1 port={int(os.environ.get('ARCHX_TEST_POSTGRES_PORT', '5432'))} "
+               'dbname=archx_test user=archx_test password=synthetic-test-only')
+        env = dict(os.environ, ARCHX_POSTGRES_DSN=dsn, ARCHX_DEMO_SECRET=SECRET.decode())
+        switch_schema(self.engine, 2)
+        original = PostgresEngine(connect, SETTINGS, SECRET, schema_version=2)
+        replay = PostgresReplay(original)
+        pending, used = replay.issue(PEER), replay.issue(PEER)
+        self.assertTrue(replay.consume(used, PEER))
+        self.assertEqual(original.check(BODY, PEER)['decision'], 'allow')
+        with tempfile.TemporaryDirectory() as directory:
+            old, new = Path(directory) / 'old', Path(directory) / 'new'
+            old.write_text(json.dumps({'max_requests': 5, 'history_seconds': 60}))
+            new.write_text(json.dumps({'max_requests': 2, 'history_seconds': 60}))
+            def admin(current, target, *extra, secret=SECRET):
+                args = [sys.executable, str(ROOT / 'demo/postgres_admin.py'), '--confirm-offline',
+                        '--config', str(current), '--target-config', str(target), '--schema-version', '2', *extra]
+                result = subprocess.run(args, env=dict(env, ARCHX_DEMO_SECRET=secret.decode()),
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=20)
+                self.assertNotIn(secret.decode(), result.stdout + result.stderr)
+                self.assertNotIn(dsn, result.stdout + result.stderr)
+                self.assertNotIn(directory, result.stdout + result.stderr)
+                return result.returncode
+            self.assertNotEqual(admin(old, new, secret=b'x'*32), 0)
+            self.assertEqual(admin(old, new), 0)
+            tightened = policy(override={'max_requests': 2, 'history_seconds': 60})
+            current = PostgresEngine(connect, tightened, SECRET, schema_version=2)
+            self.assertEqual(original.check(BODY, PEER)['decision'], 'storage_error')
+            self.assertFalse(PostgresReplay(current).consume(used, PEER))
+            self.assertTrue(PostgresReplay(current).consume(pending, PEER))
+            self.assertEqual(current.check(BODY, PEER)['decision'], 'allow')
+            self.assertEqual(current.check(BODY, PEER)['decision'], 'rate_limited')
+            self.assertNotEqual(admin(new, old), 0)
+            self.assertEqual(admin(new, old, '--allow-weakening'), 0)
+            self.assertEqual(current.check(BODY, PEER)['decision'], 'storage_error')
+            restored = PostgresEngine(connect, SETTINGS, SECRET, schema_version=2)
+            self.assertFalse(PostgresReplay(restored).consume(pending, PEER))
+            self.assertEqual(restored.check(BODY, PEER)['decision'], 'allow')
+            self.assertEqual(restored.check(BODY, PEER)['decision'], 'allow')
+            self.assertEqual(restored.check(BODY, PEER)['decision'], 'rate_limited')
+
     def test_maintenance_refuses_extra_table_or_view_without_losing_state(self):
         self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
         pending = PostgresReplay(self.engine).issue(PEER)
@@ -473,6 +516,28 @@ class DatabaseTests(unittest.TestCase):
             self.assertEqual(restored.check(BODY, PEER)['decision'], 'allow')
             self.assertEqual(restored.check(BODY, PEER)['decision'], 'allow')
             self.assertEqual(restored.check(BODY, PEER)['decision'], 'rate_limited')
+
+    def test_policy_migration_lost_commit_is_ambiguous_without_reset(self):
+        class LostResponse:
+            def __init__(self): self.connection = connect()
+            def __getattr__(self, name): return getattr(self.connection, name)
+            def commit(self):
+                self.connection.commit()
+                raise ConnectionError('synthetic lost policy commit response')
+        replay = PostgresReplay(self.engine)
+        pending = replay.issue(PEER)
+        self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
+        target = policy(override={'max_requests': 2, 'history_seconds': 60})
+        self.engine._factory = LostResponse
+        try:
+            with self.assertRaises(sqlite3.DatabaseError): switch_policy(self.engine, target)
+        finally:
+            self.engine._factory = connect
+        with self.assertRaises(sqlite3.DatabaseError): PostgresEngine(connect, SETTINGS, SECRET)
+        current = PostgresEngine(connect, target, SECRET)
+        self.assertTrue(PostgresReplay(current).consume(pending, PEER))
+        self.assertEqual(current.check(BODY, PEER)['decision'], 'allow')
+        self.assertEqual(current.check(BODY, PEER)['decision'], 'rate_limited')
 
     def test_policy_migration_entropy_failure_rolls_back(self):
         tightened = policy(override={'max_requests': 2, 'history_seconds': 60})
