@@ -292,6 +292,19 @@ class DatabaseTests(unittest.TestCase):
                 self.assertNotIn(directory, result.stdout + result.stderr)
                 return result.returncode
             self.assertNotEqual(admin(old, new, secret=b'x'*32), 0)
+            # Mismatched current policy and schema-version inputs are refused
+            # without mutating quota or metadata.
+            with connect() as db:
+                intact = (db.execute('SELECT name,value FROM archx_experimental_v1.meta ORDER BY name').fetchall(),
+                          db.execute('SELECT count(*) FROM archx_experimental_v1.windows').fetchone())
+            wrong = Path(directory) / 'wrong'
+            wrong.write_text(json.dumps({'max_requests': 7, 'history_seconds': 60}))
+            self.assertNotEqual(admin(wrong, new), 0)
+            self.assertNotEqual(admin(old, new, '--schema-version', '1'), 0)
+            with connect() as db:
+                self.assertEqual(
+                    (db.execute('SELECT name,value FROM archx_experimental_v1.meta ORDER BY name').fetchall(),
+                     db.execute('SELECT count(*) FROM archx_experimental_v1.windows').fetchone()), intact)
             self.assertEqual(admin(old, new), 0)
             tightened = policy(override={'max_requests': 2, 'history_seconds': 60})
             current = PostgresEngine(connect, tightened, SECRET, schema_version=2)
@@ -493,17 +506,32 @@ class DatabaseTests(unittest.TestCase):
             old, new = Path(directory) / 'old', Path(directory) / 'new'
             old.write_text(json.dumps({'max_requests': 5, 'history_seconds': 60}))
             new.write_text(json.dumps({'max_requests': 2, 'history_seconds': 60}))
-            def admin(current, target, *extra, offline=True):
+            def admin(current, target, *extra, offline=True, secret=SECRET):
                 args = [sys.executable, str(ROOT / 'demo/postgres_admin.py')]
                 if offline: args.append('--confirm-offline')
                 args += ['--config', str(current), '--target-config', str(target), *extra]
-                result = subprocess.run(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=20)
-                self.assertNotIn(SECRET.decode(), result.stdout + result.stderr)
+                result = subprocess.run(args, env=dict(env, ARCHX_DEMO_SECRET=secret.decode()),
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=20)
+                self.assertNotIn(secret.decode(), result.stdout + result.stderr)
                 self.assertNotIn(dsn, result.stdout + result.stderr)
                 self.assertNotIn(directory, result.stdout + result.stderr)
                 return result.returncode
             self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
             self.assertNotEqual(admin(old, new, offline=False), 0)
+            # Mismatched secret, current policy and schema-version inputs are
+            # refused without mutating quota or metadata.
+            with connect() as db:
+                intact = (db.execute('SELECT name,value FROM archx_experimental_v1.meta ORDER BY name').fetchall(),
+                          db.execute('SELECT count(*) FROM archx_experimental_v1.windows').fetchone())
+            wrong = Path(directory) / 'wrong'
+            wrong.write_text(json.dumps({'max_requests': 7, 'history_seconds': 60}))
+            self.assertNotEqual(admin(wrong, new), 0)
+            self.assertNotEqual(admin(old, new, secret=b'x' * 32), 0)
+            self.assertNotEqual(admin(old, new, '--schema-version', '2'), 0)
+            with connect() as db:
+                self.assertEqual(
+                    (db.execute('SELECT name,value FROM archx_experimental_v1.meta ORDER BY name').fetchall(),
+                     db.execute('SELECT count(*) FROM archx_experimental_v1.windows').fetchone()), intact)
             self.assertEqual(admin(old, new), 0)
             tightened = policy(override={'max_requests': 2, 'history_seconds': 60})
             current = PostgresEngine(connect, tightened, SECRET)
