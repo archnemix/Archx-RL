@@ -117,7 +117,22 @@ jobs:
           set -o pipefail
           python tests/test_postgres_soak_report.py
           python tools/postgres_soak_report.py --capture-hardware "$RUNNER_TEMP/archx-soak-hardware.json"
-          python tools/postgres_service_soak.py --seconds 70 --rate 52 | tee "$RUNNER_TEMP/archx-synthetic-soak.json"
+          status=0
+          python tools/postgres_service_soak.py --seconds 70 --rate 52 | tee "$RUNNER_TEMP/archx-synthetic-soak.json" || status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            python - "$RUNNER_TEMP/archx-synthetic-soak.json" <<'PY'
+          import json, sys
+          try:
+              result = json.load(open(sys.argv[1], encoding='utf-8'))
+              print("::error::synthetic short-soak failed: decisions=%s completed=%s/%s p95=%s recovery=%s lock_recovery=%s" % (
+                  result.get('decisions'), result.get('completed'), result.get('scheduled'),
+                  result.get('p95_seconds_including_queue'), result.get('recovery_seconds'),
+                  result.get('lock_recovery_seconds')))
+          except Exception as exc:
+              print("::error::synthetic short-soak failed before producing results (%s)" % type(exc).__name__)
+          PY
+            exit "$status"
+          fi
       - name: Publish short-soak specifications and observed throughput
         if: always()
         shell: bash

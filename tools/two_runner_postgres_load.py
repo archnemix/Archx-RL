@@ -340,6 +340,18 @@ def peer(args):
             STAGE = 'verified TLS database connection'
             db = connect_with_retry(factory)
             host['postgres_server'] = str(db.execute('SHOW server_version').fetchone()[0]); db.commit()
+            # Fixed-format latency evidence for the tunneled database path:
+            # the round trip decides how long the shared guard is held per
+            # request, which is what the workload assertions ultimately test.
+            probe_rtts = []
+            for _ in range(12):
+                probe_started = time.monotonic()
+                db.execute('SELECT 1').fetchone(); db.commit()
+                probe_rtts.append((time.monotonic() - probe_started) * 1000)
+            probe_rtts.sort()
+            note(f"Database round trips over the relay: min {probe_rtts[0]:.0f} ms, "
+                 f"median {probe_rtts[len(probe_rtts) // 2]:.0f} ms, max {probe_rtts[-1]:.0f} ms "
+                 f"(12 probes before the workload).")
             host = sanitize_hardware(host)
             STAGE = 'second application server startup'
             service, port = fixture.start_service(proxy_port, password, secret, Path(args.cert), Path(tmp), override=OVERRIDE, sealed=False, trusted_proxy=True)
