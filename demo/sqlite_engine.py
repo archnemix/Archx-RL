@@ -236,25 +236,42 @@ class SQLiteEngine(Engine):
                     (now, CLEANUP_BUDGET))
         return con.execute('SELECT 1 FROM observations WHERE expires <= ? LIMIT 1', (now,)).fetchone() is not None
 
+    def _charge_plan(self, key_limits, now, ip_key, rows, window_count):
+        """Decide one charge from already-read rows; return (upserts, failure).
+
+        Shared by the SQLite execution path and the pipelined PostgreSQL
+        check so both compute identical decisions and identical upsert
+        values from identical inputs.
+        """
+        if window_count + sum(key not in rows for key in key_limits) > self.max_entries:
+            return [], {'decision':'capacity_exceeded','message':self.message('capacity_exceeded'),'retry_after_seconds':self.settings['window_seconds'],'relation':'inconclusive'}
+        retry = 0
+        ip_challenge = False
+        upserts = []
+        for key in key_limits:
+            start, old = rows.get(key, (now, 0))
+            upserts.append((key, start, old + 1))
+            if old + 1 > key_limits[key]:
+                retry = max(retry, math.ceil(self.settings['window_seconds'] - (now - start)))
+            soft = self.settings.get('ip_challenge_after')
+            if key == ip_key and soft is not None and old + 1 > soft:
+                ip_challenge = True
+        if retry:
+            return upserts, {'decision':'rate_limited','message':self.message('rate_limited'),'retry_after_seconds':retry,'relation':'inconclusive'}
+        if ip_challenge:
+            return upserts, self._ip_challenge()
+        return upserts, None
+
     def _charge(self, con, key_limits, now, ip_key=None):
         keys = list(key_limits)
         if not keys: return None
         marks = ','.join('?' for _ in keys)
         rows = {key:(start,count) for key,start,count in con.execute(f'SELECT key,start,count FROM windows WHERE key IN ({marks})', keys)}
         count = con.execute('SELECT count(*) FROM windows').fetchone()[0]
-        if count + sum(k not in rows for k in keys) > self.max_entries:
-            return {'decision':'capacity_exceeded','message':self.message('capacity_exceeded'),'retry_after_seconds':self.settings['window_seconds'],'relation':'inconclusive'}
-        retry = 0
-        ip_challenge = False
-        for key in keys:
-            start, old = rows.get(key, (now, 0))
-            con.execute('INSERT INTO windows(key,start,count) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET count=excluded.count', (key, start, old+1))
-            if old+1 > key_limits[key]:
-                retry = max(retry, math.ceil(self.settings['window_seconds'] - (now - start)))
-            soft = self.settings.get('ip_challenge_after')
-            if key == ip_key and soft is not None and old+1 > soft: ip_challenge = True
-        if retry: return {'decision':'rate_limited','message':self.message('rate_limited'),'retry_after_seconds':retry,'relation':'inconclusive'}
-        return self._ip_challenge() if ip_challenge else None
+        upserts, failure = self._charge_plan(key_limits, now, ip_key, rows, count)
+        for key, start, new_count in upserts:
+            con.execute('INSERT INTO windows(key,start,count) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET count=excluded.count', (key, start, new_count))
+        return failure
 
     def _storage_error(self, exc=None):
         # Fixed categories only: never retain error text, paths or dynamic codes.

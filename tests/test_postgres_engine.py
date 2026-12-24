@@ -684,15 +684,19 @@ class DatabaseTests(unittest.TestCase):
 
     def test_stalled_request_fails_closed_while_peer_recovers(self):
         peer = PostgresEngine(connect, SETTINGS, SECRET)
-        original = self.engine._begin_writer
+        # The pipelined check no longer runs through _begin_writer; the stall
+        # hook moves to _validate_begin, which runs in the same place the
+        # old hook did: after the guard is locked, inside the open transaction.
+        original = self.engine._validate_begin
         holding = threading.Event()
 
-        def stall_after_guard(con):
-            original(con)
+        def stall_after_guard(guard, row, **kwargs):
+            result = original(guard, row, **kwargs)
             holding.set()
             time.sleep(3)
+            return result
 
-        with patch.object(self.engine, '_begin_writer', side_effect=stall_after_guard):
+        with patch.object(self.engine, '_validate_begin', side_effect=stall_after_guard):
             with ThreadPoolExecutor(max_workers=1) as pool:
                 first = pool.submit(self.engine.check, BODY, PEER)
                 self.assertTrue(holding.wait(5))

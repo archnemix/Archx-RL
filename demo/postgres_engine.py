@@ -9,13 +9,17 @@ policy/schema transitions but no safe failover, general restore or
 distributed business-operation transaction. See Docs/Research/PostgreSQL-Engine.md.
 """
 import copy
+import hashlib
+import json
 import math
+import queue
 import secrets
 import sqlite3
 import threading
 import time
+import weakref
 
-from engine import Engine, policy
+from engine import Engine, CLEANUP_BUDGET, StateClockUnavailable, policy
 from replay import MemoryReplay, SQLiteReplay
 from sqlite_engine import SQLiteEngine, persistent_checks
 
@@ -176,6 +180,25 @@ class _Connection:
         except Exception: pass
 
 
+def validate_connection(raw):
+    """Require a fresh, idle, transactional connection; apply no settings."""
+    if getattr(raw, 'autocommit', None) is not False or getattr(getattr(raw, 'info', None), 'transaction_status', None) != 0:
+        raise ValueError('A fresh transactional connection is required')
+
+
+# Per-transaction session limits. SET LOCAL values die at commit, so every
+# transaction must begin with this batch: the statement-at-a-time paths send
+# it through prepare_connection, and the pipelined check queues these exact
+# statements at the front of its read pipeline.
+_SESSION_SETUP = (
+    "SET LOCAL synchronous_commit = 'on'",
+    "SET LOCAL lock_timeout = '2s'",
+    "SET LOCAL statement_timeout = '5s'",
+    "SET LOCAL idle_in_transaction_session_timeout = '2s'",
+    'SET LOCAL search_path TO ' + _SCHEMA,
+)
+
+
 def prepare_connection(raw):
     """Require a fresh transactional connection and apply fixed session limits.
 
@@ -185,13 +208,34 @@ def prepare_connection(raw):
     fail closed. Never interpolate input. Raises ValueError when the
     connection is not fresh and transactional.
     """
-    if getattr(raw, 'autocommit', None) is not False or getattr(getattr(raw, 'info', None), 'transaction_status', None) != 0:
-        raise ValueError('A fresh transactional connection is required')
-    raw.execute("SET LOCAL synchronous_commit = 'on'; "
-                "SET LOCAL lock_timeout = '2s'; "
-                "SET LOCAL statement_timeout = '5s'; "
-                "SET LOCAL idle_in_transaction_session_timeout = '2s'; "
-                'SET LOCAL search_path TO ' + _SCHEMA)
+    validate_connection(raw)
+    raw.execute('; '.join(_SESSION_SETUP))
+
+
+def _drain_pool(pool):
+    """Close every idle pooled connection; used as a weakref finalizer."""
+    while True:
+        try:
+            raw = pool.get_nowait()
+        except queue.Empty:
+            return
+        try:
+            raw.close()
+        except Exception:
+            pass
+
+
+# One round trip of independent, read-only checks issued after the guard is
+# locked. The clock sample is taken by the database after the lock wait.
+_META_BATCH = ('SELECT (SELECT jsonb_object_agg(name,value) FROM meta), '
+               'pg_is_in_recovery(), '
+               '(SELECT system_identifier::text FROM pg_control_system()), '
+               'pg_walfile_name(pg_current_wal_lsn()), '
+               'EXTRACT(EPOCH FROM clock_timestamp())::double precision, '
+               "(SELECT COALESCE(jsonb_agg(jsonb_build_array(contype, convalidated, "
+               "pg_get_constraintdef(oid))), '[]'::jsonb) FROM pg_constraint "
+               "WHERE conrelid = 'archx_experimental_v1.windows'::regclass "
+               "AND conname = 'windows_count_nonnegative')")
 
 
 class PostgresEngine(Engine):
@@ -206,7 +250,7 @@ class PostgresEngine(Engine):
     _prune_windows = SQLiteEngine._prune_windows
     _prune_observations = SQLiteEngine._prune_observations
     _charge = SQLiteEngine._charge
-    check = SQLiteEngine.check
+    _charge_plan = SQLiteEngine._charge_plan
     reject_malformed = SQLiteEngine.reject_malformed
     reset_ip_window = SQLiteEngine.reset_ip_window
     cleanup_expired = SQLiteEngine.cleanup_expired
@@ -229,6 +273,10 @@ class PostgresEngine(Engine):
         self._fence = fence
         self._factory = connect
         self._local = threading.local()
+        # Idle check connections wait here between requests; the finalizer
+        # closes whatever is left when the engine itself is collected.
+        self._pool = queue.Queue(maxsize=8)
+        self._pool_finalizer = weakref.finalize(self, _drain_pool, self._pool)
         Engine.__init__(self, settings=copy.deepcopy(settings), secret=secret, geo=geo,
                         max_entries=max_entries, metrics=metrics,
                         clock=lambda: getattr(self._local, 'now', time.time()))
@@ -258,6 +306,70 @@ class PostgresEngine(Engine):
                 except Exception: pass
             raise sqlite3.DatabaseError('Experimental PostgreSQL storage unavailable') from None
 
+    def _connect_pooled(self):
+        """Check out an idle pooled connection so the hot path pays no handshake.
+
+        Only the pipelined check uses the pool; every other operation keeps
+        the fresh-connection path. The pool is engine-level (not
+        thread-local) so idle connections outlive worker threads instead of
+        leaking with them, and checkout hands the raw connection to exactly
+        one thread at a time. A pooled connection is revalidated exactly
+        like a fresh one (idle, transactional), and its SET LOCAL batch is
+        reissued at the front of each transaction's read pipeline because
+        those settings die at commit. Any doubt discards the connection.
+        """
+        while True:
+            try:
+                raw = self._pool.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                if getattr(raw, 'closed', True):
+                    continue
+                validate_connection(raw)
+                return _Connection(raw, self._local,
+                                   before_commit=self._fence_commit if self._fence is not None else None)
+            except Exception:
+                try: raw.close()
+                except Exception: pass
+        raw = None
+        try:
+            raw = self._factory()
+            validate_connection(raw)
+            return _Connection(raw, self._local,
+                               before_commit=self._fence_commit if self._fence is not None else None)
+        except Exception:
+            if raw is not None:
+                try: raw.close()
+                except Exception: pass
+            raise sqlite3.DatabaseError('Experimental PostgreSQL storage unavailable') from None
+
+    def _release_connection(self, con):
+        """Return a committed, idle connection to the pool for the next check."""
+        raw = con.raw
+        try:
+            if (getattr(raw, 'closed', True) or
+                    getattr(getattr(raw, 'info', None), 'transaction_status', None) != 0):
+                raise ValueError('connection not idle after commit')
+            if hasattr(self._local, 'now'):
+                del self._local.now
+            try:
+                self._pool.put_nowait(raw)
+            except queue.Full:
+                raw.close()
+        except Exception:
+            try: raw.close()
+            except Exception: pass
+            if hasattr(self._local, 'now'):
+                del self._local.now
+
+    def _discard_connection(self, con):
+        """Close a connection after a failed check; never pool doubt."""
+        try:
+            con.close()
+        except Exception:
+            pass
+
     def _fence_commit(self, con):
         """Append the independent fence record, then carry its tip in meta."""
         tip = self._fence.append('operation')
@@ -265,31 +377,216 @@ class PostgresEngine(Engine):
         if cur.rowcount == 0:
             con.execute('INSERT INTO meta(name,value) VALUES(?,?)', ('fence_tip', tip))
 
-    def _begin_writer(self, con, *, _skip_fence=False):
-        started = time.perf_counter()
+    def _finish(self, con, upserts, tail=None):
+        """Run the decided writes and commit (with fence) in one pipeline.
+
+        Everything here is unconditional: the branch decision was already
+        made from the read phase. A commit failure leaves the independent
+        fence ahead of the database, which refuses until an explicit rebind.
+        """
+        with con.raw.pipeline():
+            for key, start, new_count in upserts:
+                con.execute('INSERT INTO windows(key,start,count) VALUES(?,?,?) '
+                            'ON CONFLICT(key) DO UPDATE SET count=excluded.count',
+                            (key, start, new_count))
+            if tail is not None:
+                tail()
+            con.commit()
+
+    def check(self, raw, peer, *, _ip_precharged=False):
+        """Pipelined check: one read pipeline, one write pipeline, exact parity.
+
+        The connection comes from the engine's small pool so the hot path
+        pays no handshake. Every statement the decision depends on is queued
+        into a single pipeline while the global guard is held (about one
+        round trip), the SQLite branch logic then runs on the fetched
+        results, a plain statement re-arms the idle-in-transaction kill so a
+        stall between the phases is still bounded, and a second pipeline
+        executes exactly the writes that decision requires and commits —
+        carrying the independent fence record — in one more round trip.
+        Branch semantics, messages and committed rows match the SQLite path
+        statement for statement; only the round trips collapse, which is
+        what a server behind a high-latency relay needs to stay below its
+        offered load without growing the queue.
+        """
         try:
-            guard = con.execute('SELECT last_time FROM guard WHERE id=? FOR UPDATE', (1,)).fetchone()
-        finally:
-            self._record_wait(started)
-        if guard is None:
-            raise sqlite3.DatabaseError('Experimental PostgreSQL state unavailable')
+            _, tokens, missing, zone, clock_status = self.prepare(raw, peer)
+        except StateClockUnavailable as exc:
+            return self._storage_error(exc)
+        con = None
+        try:
+            con = self._connect_pooled()
+            decision = self._checked(con, tokens, missing, zone, clock_status, _ip_precharged)
+        except (sqlite3.Error, StateClockUnavailable) as exc:
+            if con is not None:
+                self._discard_connection(con)
+            return self._storage_error(exc)
+        except Exception:
+            if con is not None:
+                self._discard_connection(con)
+            return self._storage_error()
+        self._release_connection(con)
+        return decision
+
+    def _checked(self, con, tokens, missing, zone, clock_status, _ip_precharged):
+            """One guarded check on a checked-out connection.
+
+            Every returned decision has already committed, fence record
+            included; anything that raises has rolled back first.
+            """
+            try:
+                key_limits = {}
+                for name, value in tokens.items():
+                    if _ip_precharged and name == 'ip': continue
+                    key_limits[value] = min(key_limits.get(value, self._quota(name)), self._quota(name))
+                window = self.settings['window_seconds']
+                threshold = self.settings['min_matches']
+                value_marks = ','.join('?' for _ in key_limits)
+                name_marks = ','.join('?' for _ in tokens)
+                predicates = ' OR '.join('(name=? AND token=?)' for _ in tokens)
+                token_params = [x for pair in tokens.items() for x in pair]
+                fingerprint = hashlib.sha256(
+                    json.dumps(sorted(tokens.items()), separators=(',', ':')).encode()).hexdigest()
+                started = time.perf_counter()
+                with con.raw.pipeline():
+                    # Reissue the per-transaction session limits first: they
+                    # died with the pooled connection's previous commit, and
+                    # lock_timeout must be active before the locking select.
+                    for setup in _SESSION_SETUP:
+                        con.execute(setup)
+                    guard_cur = con.execute('SELECT last_time FROM guard WHERE id=? FOR UPDATE', (1,))
+                    meta_cur = con.execute(_META_BATCH)
+                    # The state time is only known after the meta batch is
+                    # read, so the prune cutoffs use the database clock at
+                    # execution instead of the sampled value. Both are
+                    # clock_timestamp(), so ordering against later readers
+                    # stays monotonic; the cutoff differs from the sampled
+                    # time only by this pipeline's own duration. The guard
+                    # timestamp update runs as a plain statement after the
+                    # pipeline: PostgreSQL only re-arms the
+                    # idle-in-transaction kill when a non-pipelined statement
+                    # completes, and that kill must bound a stall between the
+                    # read and write phases exactly as it bounded the old
+                    # statement-at-a-time path.
+                    con.execute('DELETE FROM windows WHERE key IN (SELECT key FROM windows '
+                                'WHERE start <= EXTRACT(EPOCH FROM clock_timestamp())::double precision - ? '
+                                'ORDER BY start LIMIT ?)', (window, CLEANUP_BUDGET))
+                    more_windows = con.execute('SELECT 1 FROM windows WHERE start <= '
+                                               'EXTRACT(EPOCH FROM clock_timestamp())::double precision - ? '
+                                               'LIMIT 1', (window,))
+                    con.execute('DELETE FROM observations WHERE id IN (SELECT id FROM observations '
+                                'WHERE expires <= EXTRACT(EPOCH FROM clock_timestamp())::double precision '
+                                'ORDER BY expires LIMIT ?)', (CLEANUP_BUDGET,))
+                    more_observations = con.execute('SELECT 1 FROM observations WHERE expires <= '
+                                                    'EXTRACT(EPOCH FROM clock_timestamp())::double precision '
+                                                    'LIMIT 1')
+                    charge_rows = con.execute(
+                        f'SELECT key,start,count FROM windows WHERE key IN ({value_marks})',
+                        list(key_limits)) if key_limits else None
+                    window_count = con.execute('SELECT count(*) FROM windows') if key_limits else None
+                    signal_rows = con.execute(
+                        f'SELECT observation_id, name FROM signals WHERE {predicates} '
+                        'ORDER BY observation_id', token_params)
+                    any_observation = con.execute('SELECT 1 FROM observations LIMIT 1')
+                    comparable = con.execute(
+                        f'SELECT 1 FROM signals WHERE name IN ({name_marks}) '
+                        'GROUP BY observation_id HAVING count(*) >= ? LIMIT 1',
+                        [*tokens, threshold])
+                    existing = con.execute('SELECT id FROM observations WHERE fingerprint=?',
+                                           (fingerprint,))
+                    observation_count = con.execute('SELECT count(*) FROM observations')
+                    earliest = con.execute('SELECT min(expires) FROM observations')
+                guard = guard_cur.fetchone()
+                self._record_wait(started)
+                row = meta_cur.fetchone()
+                if guard is None:
+                    raise sqlite3.DatabaseError('Experimental PostgreSQL state unavailable')
+                con.execute('UPDATE guard SET last_time = '
+                            'EXTRACT(EPOCH FROM clock_timestamp())::double precision '
+                            'WHERE id=?', (1,))
+                self._validate_begin(guard, row)
+                now = self._state_time()
+                if more_windows.fetchone() is not None:
+                    self._finish(con, [])
+                    return self._cleanup_busy()
+                cleanup_pending = more_observations.fetchone() is not None
+                if key_limits:
+                    rows = {key: (start, count)
+                            for key, start, count in charge_rows.fetchall()}
+                    upserts, failure = self._charge_plan(
+                        key_limits, now, None if _ip_precharged else tokens['ip'],
+                        rows, window_count.fetchone()[0])
+                else:
+                    upserts, failure = [], None
+                if failure is None:
+                    failure = self.decision_before_matching(missing, zone, clock_status)
+                if failure is None and cleanup_pending:
+                    failure = self._cleanup_busy()
+                if failure is not None:
+                    self._finish(con, upserts)
+                    return failure
+                matches = {}
+                for observation_id, name in signal_rows.fetchall():
+                    matches.setdefault(observation_id, set()).add(name)
+                best_set = max(matches.values(), key=len) if matches else set()
+                best = [name for name in tokens if name in best_set]
+                if len(best) >= threshold:
+                    relation = 'related'
+                elif any_observation.fetchone() is None:
+                    relation = 'new'
+                elif comparable.fetchone() is not None:
+                    relation = 'below_threshold'
+                else:
+                    relation = 'inconclusive'
+                expires = now + self.settings['history_seconds']
+                row_id = existing.fetchone()
+                if row_id:
+                    def tail():
+                        con.execute('UPDATE observations SET expires=? WHERE id=?',
+                                    (expires, row_id[0]))
+                    self._finish(con, upserts, tail)
+                elif observation_count.fetchone()[0] >= self.max_entries:
+                    self._finish(con, upserts)
+                    return {'decision': 'capacity_exceeded',
+                            'message': self.message('capacity_exceeded'),
+                            'retry_after_seconds': max(1, math.ceil(earliest.fetchone()[0] - now)),
+                            'relation': 'inconclusive'}
+                else:
+                    def tail():
+                        inserted = con.execute(
+                            'INSERT INTO observations(expires, fingerprint) VALUES(?,?)',
+                            (expires, fingerprint))
+                        con.executemany(
+                            'INSERT INTO signals(observation_id,name,token) VALUES(?,?,?)',
+                            [(inserted.lastrowid, name, token)
+                             for name, token in tokens.items()])
+                    self._finish(con, upserts, tail)
+                return {'decision': 'allow', 'relation': relation, 'matched_signals': best,
+                        'timezone': zone, 'clock': clock_status, 'retry_after_seconds': 0,
+                        'warning': 'A relation is not proof of the same person; '
+                                   'shared IPs can link unrelated users.'}
+            except sqlite3.Error:
+                con.rollback()
+                raise
+            except StateClockUnavailable:
+                con.rollback()
+                raise
+            except Exception:
+                con.rollback()
+                raise sqlite3.DatabaseError('Experimental PostgreSQL storage unavailable') from None
+
+    def _validate_begin(self, guard, row, *, _skip_fence=False):
+        """Validate a just-locked guard row and meta batch; return state time.
+
+        Shared by the statement-at-a-time writer path and the pipelined check
+        path so both enforce identical checks in identical order. Nothing here
+        mutates the database; callers own the transaction.
+        """
         try:
             current = _settings(self.secret, self.settings, self.max_entries, self.ttl,
                                 self.replay_capacity, self.replay_per_peer, self.schema_version)
         except (ValueError, TypeError, KeyError):
             raise sqlite3.DatabaseError('Experimental PostgreSQL metadata mismatch') from None
-        # This read is deliberately issued AFTER acquiring the guard: sampling
-        # clock_timestamp in the locking SELECT could happen before the lock
-        # wait. Batch only independent, read-only checks into one round trip.
-        row = con.execute('SELECT (SELECT jsonb_object_agg(name,value) FROM meta), '
-                          'pg_is_in_recovery(), '
-                          '(SELECT system_identifier::text FROM pg_control_system()), '
-                          'pg_walfile_name(pg_current_wal_lsn()), '
-                          'EXTRACT(EPOCH FROM clock_timestamp())::double precision, '
-                          "(SELECT COALESCE(jsonb_agg(jsonb_build_array(contype, convalidated, "
-                          "pg_get_constraintdef(oid))), '[]'::jsonb) FROM pg_constraint "
-                          "WHERE conrelid = 'archx_experimental_v1.windows'::regclass "
-                          "AND conname = 'windows_count_nonnegative')").fetchone()
         metadata, recovery, system, walfile, now, constraints = row
         if not isinstance(metadata, dict):
             raise sqlite3.DatabaseError('Experimental PostgreSQL metadata unavailable')
@@ -307,8 +604,8 @@ class PostgresEngine(Engine):
         # Independent fencing: the meta tip and the external fence chain tip
         # are two witnesses that must agree. A restored, rolled-back, cloned
         # or fence-less database disagrees and fails closed. Only the two
-        # explicit operator functions below may skip this, and they rewrite
-        # the stored tip as their entire effect.
+        # explicit operator functions may skip this, and they rewrite the
+        # stored tip as their entire effect.
         if not _skip_fence:
             if fence_tip is not None and self._fence is None:
                 raise sqlite3.DatabaseError('Experimental PostgreSQL fence mismatch')
@@ -326,8 +623,24 @@ class PostgresEngine(Engine):
         if (type(now) is not float or not math.isfinite(now) or now <= 0 or
                 (last is not None and (not math.isfinite(last) or now < last))):
             raise sqlite3.DatabaseError('Experimental PostgreSQL clock unavailable')
-        con.execute('UPDATE guard SET last_time=? WHERE id=?', (now, 1))
         self._local.now = now
+        return now
+
+    def _begin_writer(self, con, *, _skip_fence=False):
+        started = time.perf_counter()
+        try:
+            guard = con.execute('SELECT last_time FROM guard WHERE id=? FOR UPDATE', (1,)).fetchone()
+        finally:
+            self._record_wait(started)
+        if guard is None:
+            raise sqlite3.DatabaseError('Experimental PostgreSQL state unavailable')
+        # The meta read is deliberately issued AFTER acquiring the guard:
+        # sampling clock_timestamp in the locking SELECT could happen before
+        # the lock wait. Batch only independent, read-only checks into one
+        # round trip.
+        row = con.execute(_META_BATCH).fetchone()
+        now = self._validate_begin(guard, row, _skip_fence=_skip_fence)
+        con.execute('UPDATE guard SET last_time=? WHERE id=?', (now, 1))
 
 
 def rebind_fence(engine):
