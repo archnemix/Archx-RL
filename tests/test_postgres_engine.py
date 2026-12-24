@@ -266,6 +266,61 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(restarted.check(BODY, PEER)['decision'], 'rate_limited')
         with self.assertRaises(sqlite3.DatabaseError): PostgresEngine(connect, tightened, SECRET)
 
+    def test_maintenance_refuses_extra_table_or_view_without_losing_state(self):
+        self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
+        pending = PostgresReplay(self.engine).issue(PEER)
+        target = policy(override={'max_requests': 2, 'history_seconds': 60})
+        for kind, definition in (('TABLE', '(value INTEGER)'), ('VIEW', 'AS SELECT 1 AS value')):
+            with self.subTest(kind=kind):
+                with connect() as db:
+                    db.execute(f'CREATE {kind} archx_experimental_v1.synthetic_unexpected_object {definition}')
+                    metadata_before = db.execute('SELECT name,value FROM archx_experimental_v1.meta ORDER BY name').fetchall()
+                    windows_before = db.execute('SELECT key,start,count FROM archx_experimental_v1.windows ORDER BY key').fetchall()
+                with self.assertRaises(sqlite3.DatabaseError): switch_schema(self.engine, 2)
+                with self.assertRaises(sqlite3.DatabaseError): switch_policy(self.engine, target)
+                with connect() as db:
+                    self.assertEqual(db.execute('SELECT name,value FROM archx_experimental_v1.meta ORDER BY name').fetchall(), metadata_before)
+                    self.assertEqual(db.execute('SELECT key,start,count FROM archx_experimental_v1.windows ORDER BY key').fetchall(), windows_before)
+                    db.execute(f'DROP {kind} archx_experimental_v1.synthetic_unexpected_object')
+        self.assertTrue(PostgresReplay(self.engine).consume(pending, PEER))
+        switch_schema(self.engine, 2)
+        self.assertEqual(PostgresEngine(connect, SETTINGS, SECRET, schema_version=2).check(BODY, PEER)['decision'], 'allow')
+
+    def test_maintenance_refuses_missing_replay_table_without_reset(self):
+        self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
+        with connect() as db:
+            before = db.execute('SELECT name,value FROM archx_experimental_v1.meta ORDER BY name').fetchall()
+            windows = db.execute('SELECT key,start,count FROM archx_experimental_v1.windows ORDER BY key').fetchall()
+            db.execute('DROP TABLE archx_experimental_v1.replay_challenges_v1')
+        with self.assertRaises(sqlite3.DatabaseError): switch_schema(self.engine, 2)
+        with self.assertRaises(sqlite3.DatabaseError):
+            switch_policy(self.engine, policy(override={'max_requests': 2, 'history_seconds': 60}))
+        with connect() as db:
+            self.assertEqual(db.execute('SELECT name,value FROM archx_experimental_v1.meta ORDER BY name').fetchall(), before)
+            self.assertEqual(db.execute('SELECT key,start,count FROM archx_experimental_v1.windows ORDER BY key').fetchall(), windows)
+
+    def test_maintenance_postcheck_failure_rolls_back_changes(self):
+        import postgres_engine
+        self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
+        actual = postgres_engine._validate_maintenance_relations
+        for transition in (lambda: switch_schema(self.engine, 2),
+                           lambda: switch_policy(self.engine, policy(override={'max_requests': 2, 'history_seconds': 60}))):
+            with connect() as db:
+                before = db.execute('SELECT name,value FROM archx_experimental_v1.meta ORDER BY name').fetchall()
+                windows = db.execute('SELECT key,start,count FROM archx_experimental_v1.windows ORDER BY key').fetchall()
+            calls = []
+            def fail_postcheck(con):
+                calls.append(True)
+                if len(calls) == 2: raise sqlite3.DatabaseError('synthetic postcheck failure')
+                actual(con)
+            with patch('postgres_engine._validate_maintenance_relations', side_effect=fail_postcheck):
+                with self.assertRaises(sqlite3.DatabaseError): transition()
+            self.assertEqual(len(calls), 2)
+            with connect() as db:
+                self.assertEqual(db.execute('SELECT name,value FROM archx_experimental_v1.meta ORDER BY name').fetchall(), before)
+                self.assertEqual(db.execute('SELECT key,start,count FROM archx_experimental_v1.windows ORDER BY key').fetchall(), windows)
+            self.assertEqual(PostgresEngine(connect, SETTINGS, SECRET).schema_version, 1)
+
     def test_schema_mismatch_and_invalid_rows_fail_without_reset(self):
         self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
         with connect() as db:

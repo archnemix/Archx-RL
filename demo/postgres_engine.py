@@ -276,6 +276,23 @@ class PostgresEngine(Engine):
         self._local.now = now
 
 
+def _validate_maintenance_relations(con):
+    """Refuse missing or extra table-like objects during offline maintenance.
+
+    This is a narrow inventory, not full schema attestation: it does not check
+    triggers, functions, indexes, column definitions, or arbitrary changes.
+    The database and operators must still be trusted and writers stopped.
+    """
+    rows = con.execute("SELECT c.relname, c.relkind FROM pg_catalog.pg_class c "
+                       "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                       "WHERE n.nspname = 'archx_experimental_v1' "
+                       "AND c.relkind IN ('r','p','v','m','f')").fetchall()
+    expected = {('guard', 'r'), ('meta', 'r'), ('windows', 'r'),
+                ('observations', 'r'), ('signals', 'r'), ('replay_challenges_v1', 'r')}
+    if set(rows) != expected:
+        raise sqlite3.DatabaseError('Experimental PostgreSQL maintenance schema mismatch')
+
+
 def switch_policy(engine, target, *, allow_weakening=False):
     """Offline threshold migration without deleting quota, history or replay.
 
@@ -304,6 +321,7 @@ def switch_policy(engine, target, *, allow_weakening=False):
     con = engine.connect()
     try:
         engine._begin_writer(con)
+        _validate_maintenance_relations(con)
         generation = _new_generation(engine._generation)
         if con.execute('UPDATE meta SET value=? WHERE name=?', (updated['policy_check'], 'policy_check')).rowcount != 1:
             raise sqlite3.DatabaseError('Experimental PostgreSQL policy metadata missing')
@@ -313,6 +331,7 @@ def switch_policy(engine, target, *, allow_weakening=False):
                         cluster_timeline=engine._identity[1])
         if dict(con.execute('SELECT name,value FROM meta').fetchall()) != expected:
             raise sqlite3.DatabaseError('Experimental PostgreSQL metadata mismatch')
+        _validate_maintenance_relations(con)
         con.commit()
     except BaseException:
         con.rollback()
@@ -338,6 +357,7 @@ def switch_schema(engine, target_version):
     con = engine.connect()
     try:
         engine._begin_writer(con)
+        _validate_maintenance_relations(con)
         generation = _new_generation(engine._generation)
         if target_version == 2:
             con.execute('ALTER TABLE windows ADD CONSTRAINT windows_count_nonnegative CHECK (count >= 0)')
@@ -351,6 +371,7 @@ def switch_schema(engine, target_version):
                         cluster_timeline=engine._identity[1])
         if dict(con.execute('SELECT name,value FROM meta').fetchall()) != expected:
             raise sqlite3.DatabaseError('Experimental PostgreSQL metadata mismatch')
+        _validate_maintenance_relations(con)
         con.commit()
     except BaseException:
         con.rollback()
