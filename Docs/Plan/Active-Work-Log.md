@@ -4,7 +4,7 @@ Read this before continuing work; update it after substantive changes or test at
 
 ## Ordered checklist
 
-The user requested one issue at a time: read [Issue-13-41-Todo.md](Issue-13-41-Todo.md), complete and verify one numbered item before moving to the next, and check off only its tested scope. Items 13.1, 13.2, etc. are tasks within #13, not a claim that the whole issue is closed. Items 13.1–13.5 are complete only on their stated empty-store test, contract-definition, policy-row, schema-row and bounded-backup/restore scopes; 13.6 (final #13 review) is next. The procedures remain bounded, not general recovery or failover; final review in 13.6 must not let any of those limitations disappear through wording. Both GitHub issues remain open and the grouped release remains incomplete.
+The user requested one issue at a time: read [Issue-13-41-Todo.md](Issue-13-41-Todo.md), complete and verify one numbered item before moving to the next, and check off only its tested scope. Items 13.1, 13.2, etc. are tasks within #13, not a claim that the whole issue is closed. **All items 13.1–13.6 and 41.1–41.10 are checked on their stated scopes**, with per-item evidence in the checklist and this log; issue #13 is closed on GitHub, and #41's closure awaits the same manual close (the session token lacks issue-write). The backup procedures remain bounded, not general recovery or failover; the two-runner two-hour soak has never passed, so release gates R.1–R.4 remain open and the grouped release is incomplete—no checklist checkoff may be read as a release, merge or multi-server claim.
 
 ## Goal and acceptance
 
