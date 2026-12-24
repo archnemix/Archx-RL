@@ -17,6 +17,9 @@ on:
       - 'tools/postgres_saturation.py'
       - 'tests/test_postgres_engine.py'
       - 'tests/test_postgres_failover.py'
+      - 'tests/test_postgres_backup.py'
+      - 'demo/postgres_backup.py'
+      - 'demo/postgres_backup_admin.py'
       - 'tests/test_postgres_atomic_research.py'
       - 'tests/postgres_history_model.py'
       - 'tests/postgres_commit_drop_proxy.py'
@@ -36,6 +39,9 @@ on:
       - 'tools/postgres_saturation.py'
       - 'tests/test_postgres_engine.py'
       - 'tests/test_postgres_failover.py'
+      - 'tests/test_postgres_backup.py'
+      - 'demo/postgres_backup.py'
+      - 'demo/postgres_backup_admin.py'
       - 'tests/test_postgres_atomic_research.py'
       - 'tests/postgres_history_model.py'
       - 'tests/postgres_commit_drop_proxy.py'
@@ -75,6 +81,11 @@ jobs:
           ARCHX_ENABLE_POSTGRES_ENGINE: '1'
           ARCHX_TEST_POSTGRES_PORT: '5432'
         run: python tests/test_postgres_engine.py
+      - name: Exercise fenced PostgreSQL backup and freshness restore
+        env:
+          ARCHX_ENABLE_POSTGRES_ENGINE: '1'
+          ARCHX_TEST_POSTGRES_PORT: '5432'
+        run: python tests/test_postgres_backup.py
       - name: Synthetic 70-second HTTP churn, contention and recovery smoke
         env:
           ARCHX_ENABLE_POSTGRES_ENGINE: '1'

@@ -164,6 +164,24 @@ class _Connection:
         except Exception: pass
 
 
+def prepare_connection(raw):
+    """Require a fresh transactional connection and apply fixed session limits.
+
+    A client stalled between statements must not indefinitely hold the global
+    guard. PostgreSQL terminates idle transactions and rolls them back;
+    active statements use the separate timeouts. Slow clients can therefore
+    fail closed. Never interpolate input. Raises ValueError when the
+    connection is not fresh and transactional.
+    """
+    if getattr(raw, 'autocommit', None) is not False or getattr(getattr(raw, 'info', None), 'transaction_status', None) != 0:
+        raise ValueError('A fresh transactional connection is required')
+    raw.execute("SET LOCAL synchronous_commit = 'on'; "
+                "SET LOCAL lock_timeout = '2s'; "
+                "SET LOCAL statement_timeout = '5s'; "
+                "SET LOCAL idle_in_transaction_session_timeout = '2s'; "
+                'SET LOCAL search_path TO ' + _SCHEMA)
+
+
 class PostgresEngine(Engine):
     """Reuse the real SQLite policy operations under a PostgreSQL row lock.
 
@@ -211,17 +229,7 @@ class PostgresEngine(Engine):
         raw = None
         try:
             raw = self._factory()
-            if getattr(raw, 'autocommit', None) is not False or getattr(getattr(raw, 'info', None), 'transaction_status', None) != 0:
-                raise ValueError('A fresh transactional connection is required')
-            # A client stalled between statements must not indefinitely hold
-            # the global guard. PostgreSQL terminates idle transactions and
-            # rolls them back; active statements use the separate timeouts.
-            # Slow clients can therefore fail closed. Never interpolate input.
-            raw.execute("SET LOCAL synchronous_commit = 'on'; "
-                        "SET LOCAL lock_timeout = '2s'; "
-                        "SET LOCAL statement_timeout = '5s'; "
-                        "SET LOCAL idle_in_transaction_session_timeout = '2s'; "
-                        'SET LOCAL search_path TO ' + _SCHEMA)
+            prepare_connection(raw)
             return _Connection(raw, self._local)
         except Exception:
             if raw is not None:
