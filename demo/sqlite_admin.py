@@ -30,6 +30,7 @@ def main(argv=None):
     migrate.add_argument('--db', required=True)
     migrate.add_argument('--target-config', required=True)
     migrate.add_argument('--allow-weakening', action='store_true')
+    migrate.add_argument('--key-version', help='exact existing key version for a versioned schema-3 store')
     schema = sub.add_parser('empty-schema', help='transition a completely empty schema 2/3 store')
     schema.add_argument('--db', required=True)
     schema.add_argument('--source', type=int, choices=(2, 3), required=True)
@@ -75,7 +76,12 @@ def main(argv=None):
             print('Waiting through the full uninterrupted quarantine; keep all writers stopped.', flush=True)
             restore_after_quarantine(args.backup, args.manifest, args.destination, secret, settings)
         else:
-            engine = SQLiteEngine(args.db, settings, secret, open_mode='open-existing')
+            if args.action == 'policy' and args.key_version is not None:
+                from versioned_key_rotation import VersionedSQLiteEngine
+                engine = VersionedSQLiteEngine(args.db, settings, secret, key_version=args.key_version,
+                                               open_mode='open-existing')
+            else:
+                engine = SQLiteEngine(args.db, settings, secret, open_mode='open-existing')
             if args.action == 'policy':
                 from policy_migration import switch_policy
                 switch_policy(engine, _policy(args.preset, args.target_config), allow_weakening=args.allow_weakening)

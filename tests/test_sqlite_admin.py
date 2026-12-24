@@ -55,6 +55,30 @@ class SQLiteAdminTests(unittest.TestCase):
                                       '--manifest', manifest, '--destination', self.destination), 0)
         self.assertFalse(self.destination.exists())
 
+    def test_versioned_policy_cli_upgrade_and_authorized_rollback(self):
+        from versioned_key_rotation import VersionedSQLiteEngine
+        db = self.root / 'versioned'
+        old = VersionedSQLiteEngine(db, self.old, SECRET, key_version='v1', open_mode='create-new')
+        nonce = SQLiteReplay(old, initialize=True).issue(PEER)
+        self.assertEqual(old.check(BODY, PEER)['decision'], 'allow')
+        command = ('--db', db, '--target-config', self.new_path)
+        self.assertNotEqual(self.call(self.old_path, 'policy', *command), 0)
+        self.assertNotEqual(self.call(self.old_path, 'policy', *command, '--key-version', 'v2'), 0)
+        self.assertEqual(self.call(self.old_path, 'policy', *command, '--key-version', 'v1'), 0)
+        self.assertEqual(old.check(BODY, PEER)['decision'], 'storage_error')
+        current = VersionedSQLiteEngine(db, self.new, SECRET, key_version='v1', open_mode='open-existing')
+        self.assertTrue(SQLiteReplay(current).consume(nonce, PEER))
+        self.assertEqual(current.check(BODY, PEER)['decision'], 'allow')
+        self.assertEqual(current.check(BODY, PEER)['decision'], 'rate_limited')
+        rollback = ('--db', db, '--target-config', self.old_path, '--key-version', 'v1')
+        self.assertNotEqual(self.call(self.new_path, 'policy', *rollback), 0)
+        self.assertEqual(self.call(self.new_path, 'policy', *rollback, '--allow-weakening'), 0)
+        restored = VersionedSQLiteEngine(db, self.old, SECRET, key_version='v1', open_mode='open-existing')
+        self.assertFalse(SQLiteReplay(restored).consume(nonce, PEER))
+        self.assertEqual(restored.check(BODY, PEER)['decision'], 'rate_limited')
+        with self.assertRaises(ValueError):
+            VersionedSQLiteEngine(db, self.old, SECRET, key_version='v2', open_mode='open-existing')
+
     def test_policy_freeze_restore_restart_rollback_and_stale_refusal(self):
         self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
         replay = SQLiteReplay(self.engine, initialize=True)
