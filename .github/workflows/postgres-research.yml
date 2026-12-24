@@ -86,7 +86,18 @@ jobs:
         env:
           ARCHX_ENABLE_POSTGRES_ENGINE: '1'
           ARCHX_TEST_POSTGRES_PORT: '5432'
-        run: python tests/test_postgres_engine.py
+        # Surface the failing test names as annotations: hosted log
+        # downloads are not always reachable from maintainer tooling, but
+        # annotations are always readable through the GitHub API.
+        run: |
+          status=0
+          python tests/test_postgres_engine.py 2>&1 | tee "$RUNNER_TEMP/engine-tests.log" || status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            grep -E '^(FAIL|ERROR): |^FAILED|^ERROR:' "$RUNNER_TEMP/engine-tests.log" | while IFS= read -r line; do
+              echo "::error::postgres engine tests: $line"
+            done || true
+            exit "$status"
+          fi
       - name: Exercise fenced PostgreSQL backup and freshness restore
         env:
           ARCHX_ENABLE_POSTGRES_ENGINE: '1'

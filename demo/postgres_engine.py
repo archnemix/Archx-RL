@@ -383,6 +383,14 @@ class PostgresEngine(Engine):
         Everything here is unconditional: the branch decision was already
         made from the read phase. A commit failure leaves the independent
         fence ahead of the database, which refuses until an explicit rebind.
+
+        COMMIT travels as a statement in the same pipeline instead of
+        through ``commit()``: psycopg's commit path issues its own sync
+        first and would cost an extra round trip behind a relay. The fence
+        record is appended before the COMMIT is queued, so it still lands
+        on disk ahead of the database, and the post-pipeline ``raw.commit``
+        only clears psycopg's client state — the server already reported
+        the transaction idle, so it sends nothing.
         """
         with con.raw.pipeline():
             for key, start, new_count in upserts:
@@ -391,7 +399,18 @@ class PostgresEngine(Engine):
                             (key, start, new_count))
             if tail is not None:
                 tail()
-            con.commit()
+            if con.before_commit is not None:
+                try:
+                    con.before_commit(con)
+                except Exception:
+                    raise sqlite3.DatabaseError(
+                        'Experimental PostgreSQL fence unavailable') from None
+            con.execute('COMMIT')
+        try:
+            con.raw.commit()
+        except Exception:
+            raise sqlite3.DatabaseError(
+                'Experimental PostgreSQL commit unavailable') from None
 
     def check(self, raw, peer, *, _ip_precharged=False):
         """Pipelined check: one read pipeline, one write pipeline, exact parity.
