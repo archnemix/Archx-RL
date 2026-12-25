@@ -754,6 +754,34 @@ class DatabaseTests(unittest.TestCase):
         with patch.object(postgres_engine._Connection, 'execute', gap_execute):
             self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
 
+    def test_dead_pooled_session_is_retried_once(self):
+        # A restart leaves a pooled connection that still validates as idle
+        # but dies at first use. The check retries once on a fresh
+        # connection instead of failing closed against a healthy primary.
+        self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
+        # Take the pooled backend out of the pool, terminate it from another
+        # session (like a primary restart), then hand it back.
+        raw = self.engine._pool.get_nowait()
+        pid = raw.execute('SELECT pg_backend_pid()').fetchone()[0]
+        raw.commit()
+        with connect() as db:
+            db.execute('SELECT pg_terminate_backend(%s)', (pid,))
+        self.engine._pool.put_nowait(raw)
+        checked = []
+        original = self.engine._checked
+
+        def counted(*args, **kwargs):
+            checked.append(1)
+            return original(*args, **kwargs)
+
+        self.engine._checked = counted
+        try:
+            decision = self.engine.check(BODY, PEER)['decision']
+        finally:
+            self.engine._checked = original
+        self.assertEqual(len(checked), 2)
+        self.assertEqual(decision, 'allow')
+
     def test_synthetic_wait_sampler_observes_held_guard_lock(self):
         from postgres_wait_sampler import WaitSampler, validate
         holder = connect()

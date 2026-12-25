@@ -131,11 +131,36 @@ class _Inserted:
         self.lastrowid = value
 
 
+def _storage_unavailable(exc):
+    """The fixed sanitized storage failure, marking client-side session loss.
+
+    A session lost before the server reported an error (no SQLSTATE) carries
+    no server decision: nothing committed, so a check may retry it once on a
+    fresh connection. Server-reported errors keep the plain marker and stay
+    fail-closed. The attribute never reaches clients; the message is fixed.
+    """
+    err = sqlite3.DatabaseError('Experimental PostgreSQL storage unavailable')
+    if getattr(exc, 'session_lost', False) or (
+            type(exc).__name__ in ('OperationalError', 'InterfaceError') and
+            getattr(exc, 'sqlstate', None) is None):
+        err.session_lost = True
+    return err
+
+
+def _rollback_quiet(con):
+    """Roll back without letting a dead session mask the original error."""
+    try:
+        con.rollback()
+    except Exception:
+        pass
+
+
 class _Connection:
     """Restricted translation of the policy engine's fixed internal SQL only."""
     def __init__(self, raw, local, before_commit=None):
         self.raw, self.local = raw, local
         self.before_commit = before_commit
+        self.in_write = False
 
     def execute(self, sql, params=()):
         try:
@@ -146,8 +171,8 @@ class _Connection:
             if identity:
                 return _Inserted(cur.fetchone()[0])
             return cur
-        except Exception:
-            raise sqlite3.DatabaseError('Experimental PostgreSQL storage unavailable') from None
+        except Exception as exc:
+            raise _storage_unavailable(exc) from None
 
     def executemany(self, sql, params):
         try:
@@ -392,6 +417,8 @@ class PostgresEngine(Engine):
         only clears psycopg's client state — the server already reported
         the transaction idle, so it sends nothing.
         """
+        # From here a failure may have committed; a check must never retry.
+        con.in_write = True
         with con.raw.pipeline():
             for key, start, new_count in upserts:
                 con.execute('INSERT INTO windows(key,start,count) VALUES(?,?,?) '
@@ -433,17 +460,26 @@ class PostgresEngine(Engine):
         except StateClockUnavailable as exc:
             return self._storage_error(exc)
         con = None
-        try:
-            con = self._connect_pooled()
-            decision = self._checked(con, tokens, missing, zone, clock_status, _ip_precharged)
-        except (sqlite3.Error, StateClockUnavailable) as exc:
-            if con is not None:
-                self._discard_connection(con)
-            return self._storage_error(exc)
-        except Exception:
-            if con is not None:
-                self._discard_connection(con)
-            return self._storage_error()
+        # A pooled session can die between checks (a restart, a network drop)
+        # while its metadata still validates as idle. Losing it before the
+        # write phase commits nothing, so one retry on a fresh connection
+        # restores the pre-pool behaviour where every check connected anew;
+        # anything reported by the server, and any failure once the write
+        # phase has begun (a lost commit response may have committed), keeps
+        # failing closed without a retry.
+        for attempt in (0, 1):
+            try:
+                con = self._connect_pooled()
+                decision = self._checked(con, tokens, missing, zone, clock_status, _ip_precharged)
+                break
+            except Exception as exc:
+                retry = (attempt == 0 and con is not None and
+                         not con.in_write and getattr(exc, 'session_lost', False))
+                if con is not None:
+                    self._discard_connection(con)
+                    con = None
+                if not retry:
+                    return self._storage_error(exc)
         self._release_connection(con)
         return decision
 
@@ -593,14 +629,15 @@ class PostgresEngine(Engine):
                         'warning': 'A relation is not proof of the same person; '
                                    'shared IPs can link unrelated users.'}
             except sqlite3.Error:
-                con.rollback()
+                _rollback_quiet(con)
                 raise
             except StateClockUnavailable:
-                con.rollback()
+                _rollback_quiet(con)
                 raise
-            except Exception:
-                con.rollback()
-                raise sqlite3.DatabaseError('Experimental PostgreSQL storage unavailable') from None
+            except Exception as exc:
+                err = _storage_unavailable(exc)
+                _rollback_quiet(con)
+                raise err from None
 
     def _validate_begin(self, guard, row, *, _skip_fence=False):
         """Validate a just-locked guard row and meta batch; return state time.
