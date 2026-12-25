@@ -497,7 +497,9 @@ def main():
         if cmd == 'await-source': q.add_argument('--result', required=True)
     args = p.parse_args()
     try:
-        if not 1 <= args.seconds <= 7200 or not 1 <= args.rate_per_node <= 1000 or args.seconds * args.rate_per_node > 1000000:
+        if (not 1 <= args.seconds <= 7200 or
+                not (0 < args.rate_per_node <= 1000) or not math.isfinite(args.rate_per_node) or
+                args.seconds * args.rate_per_node > 1000000):
             raise ValueError('invalid bounded synthetic workload')
         if args.command == 'source': return source(args)
         if args.command == 'peer': return peer(args)

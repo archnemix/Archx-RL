@@ -74,6 +74,27 @@ class LoadTests(unittest.TestCase):
         self.assertIn('connection_refused=1', text)
         self.assertNotIn('PRIVATE_MARKER', text)
 
+    def test_fractional_rate_is_accepted_and_validation_uses_offered_bound(self):
+        # A fractional rate (the 0.5/s gate) must validate; the bound is on
+        # the offered workload, not on a minimum integer rate.
+        for rate in (0.5, 2.5, 1000):
+            with self.subTest(rate=rate), patch.object(load, 'source') as fake_source:
+                fake_source.return_value = 0
+                with patch.object(sys, 'argv', ['two_runner_postgres_load.py', 'source',
+                                                '--seconds', '70', '--rate-per-node', str(rate),
+                                                '--directory', 'unused', '--cert', 'unused', '--binary', 'unused']):
+                    self.assertEqual(load.main(), 0)
+                    self.assertEqual(fake_source.call_count, 1)
+                    self.assertEqual(fake_source.call_args[0][0].rate_per_node, rate)
+        for bad in ('0', '1001'):
+            with self.subTest(bad_rate=bad), patch.object(load, 'source') as fake_source:
+                with patch.object(sys, 'argv', ['two_runner_postgres_load.py', 'source',
+                                                '--seconds', '70', '--rate-per-node', bad,
+                                                '--directory', 'unused', '--cert', 'unused', '--binary', 'unused']), \
+                        patch.object(load, 'note'):
+                    load.main()
+                    self.assertEqual(fake_source.call_count, 0)
+
     def test_small_synthetic_scheduled_workload(self):
         with patch.object(load, 'call', return_value='allow'):
             observed = load.drive(1234, 1, 0, 0.0)
