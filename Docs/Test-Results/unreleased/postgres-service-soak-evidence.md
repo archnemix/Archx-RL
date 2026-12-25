@@ -143,3 +143,41 @@ Environment for all runs above: GitHub-hosted Ubuntu 24.04.5 x86-64 VMs, Python 
 ## Migration and restore are separate release gates
 
 The [PostgreSQL research run](https://github.com/archnemix/Archx-RL/actions/runs/47662519657) passed narrow policy upgrade/rollback and other synthetic tests, not a production PostgreSQL schema migration or safe restore. The [SQLite stale-quarantine test](https://github.com/archnemix/Archx-RL/actions/runs/47662520030) passed a real five-minute wait under its documented stopped-writer and state-expiry assumptions. Neither result proves general disaster recovery or safe recovery of a stale backup. See the [SQLite maintenance limitations](../../Research/SQLite-Admin-CLI.md). Issues [#13](https://github.com/archnemix/Archx-RL/issues/13) and [#41](https://github.com/archnemix/Archx-RL/issues/41) remain open.
+
+## R.2 two-runner gate: round-trip budget, offered rate, and the prune-gap defect (2026-12-25)
+
+Release gate R.2 (two-hour, two independent servers) requires correctness (decisions ⊆ {allow} outside the injected outage), queue-inclusive p95 < 1 s, outage recovery ≤ 30 s, and preservation of offered load, per-second statistics, hosts and commit. This section records the diagnosis that set the offered rate and the defect the diagnosis uncovered; a passing two-hour result, if established, is recorded separately.
+
+### The relayed check's round-trip budget
+
+Each peer published a 12-sample `SELECT 1` round-trip probe through the temporary relay as a run note (minimum / median / maximum):
+
+| Runner pair | Source | Round trips |
+| --- | --- | --- |
+| low-load pair | probe note on the low-load two-runner run of the `58356ae`–`76200b4` wave | 156 / 157 / 253 ms |
+| load-smoke pair | probe note on the load-smoke two-runner run of the same wave | 215 / 219 / 290 ms |
+| two-hour pair | [51641554281](https://github.com/archnemix/Archx-RL/actions/runs/51641554281) | 167 / 168 / 227 ms |
+
+The pipelined check performs three sequential round trips under one guard hold (read-under-guard, the plain guard `UPDATE` that re-arms the PostgreSQL 16.2 idle-transaction kill, and the fenced commit), so its service time is ≈ 3 × RTT ≈ 0.50–0.66 s and the sustainable allow rate over the relay is ≈ 1.5–2.1 requests/second combined. The rate-2-per-runner two-hour run measured a combined allowed rate of **1.963 requests/second**, matching the predicted ≈ 1.98/s ceiling at its 168 ms median. No protocol with a floor of three round trips can reach 4/s combined at this latency.
+
+### Rate-2-per-runner two-hour runs failed as the budget predicts
+
+- [Two-hour 51630422259](https://github.com/archnemix/Archx-RL/actions/runs/51630422259), `58356ae`, 2 h 40 m, **failed** workload assertions (full per-runner decisions, latencies and recovery in that run's annotations).
+- [Two-hour 51641554281](https://github.com/archnemix/Archx-RL/actions/runs/51641554281), `76200b4`, 3 h 31 m, **failed** workload assertions: 14,400/14,400 scheduled and completed on both runners with start offsets 0.001/0.169 s, but first runner 4,676 allow / 9,712 storage_error / 8 transport, second 9,464 allow / 4,576 storage_error / 352 transport / 8 capacity_exceeded; per-runner p95 **8.689641 / 9.191324 s** (assertion < 1 s); controlled relay-outage recovery 11.923 s (passed ≤ 30 s); fixed category `websocket_bad_handshake=1`. Its own relay round-trip probe reported 167/168/227 ms.
+
+At an offered 4/s combined against a ≈ 2/s ceiling the queue grows without bound; requests then wait behind `lock_timeout='2s'` and surface as `storage_error` with multi-second p95. The offered rate in both two-runner workflows was therefore lowered to **0.5 requests/second per runner (1/s combined)**, with the derivation recorded in the workflow header; expected utilization ρ ≈ 0.5–0.65 puts p95 near the service time (≈ 0.5–0.8 s), inside the 1 s assertion. All other assertions are unchanged, and a lower offer is a test input, not a capacity claim.
+
+### The `capacity_exceeded` events in seconds 60–69 were a prune/probe gap, not saturation
+
+The research short-soak's failure annotation added per-second non-allow bins (`tools/postgres_service_soak.py`, commit `b63e370`) and localized every `capacity_exceeded` to **seconds 60–69 of a 70-second run** — the first wave of window/observation expiries (both lifetimes are 60 s) — while a dense independent sample during a local reproduction never observed more than **4** expired rows, far below the 64-row prune budget, and replaying the engine's exact prune statement afterwards removed the rows immediately.
+
+Root cause: the check prunes expired rows with a budgeted `DELETE` and then probes for survivors in the adjacent pipelined statement. A row whose expiry lands **between the delete's execution and the probe** (the delete itself takes milliseconds over a few thousand rows) is invisible to the delete but visible to the probe, so a one-row backlog was reported as an exceeded prune budget. The mechanism reproduces deterministically: a 70-second, 52/s local load reported 99–305 `capacity_exceeded` events, only in seconds 60–69, before the fix.
+
+Commit `163df72` gates the report on the prune actually hitting `CLEANUP_BUDGET` (pipelined cursors expose `rowcount` after pipeline exit): a gap-born row is left for the next check, whose prune removes it. After the fix the same local reproduction completed 3,640/3,640 with **zero** non-allow decisions across the expiry boundary, and three tests pin the semantics (a small backlog prunes silently, 64 allows / 65 reports capacity, and a neutralised delete with survivors must allow). Earlier runs' scattered `capacity_exceeded` counts (8 in the rate-2 two-hour, 11–305 in research soaks) are of this class.
+
+### Rate-0.5 attempts so far: startup failures, no workload evidence yet
+
+- [Two-hour 51699043099](https://github.com/archnemix/Archx-RL/actions/runs/51699043099), `b63e370`, **failed before workload**: the second runner recorded `Encrypted rendezvous timed out` and the first `First server or relay did not start` — the documented pre-workload rendezvous/DNS failure class, unrelated to the offered rate.
+- [Low-load 51699043265](https://github.com/archnemix/Archx-RL/actions/runs/51699043265), `b63e370`, **failed before workload** with the same rendezvous timeout.
+
+Neither supplies throughput, p95 or recovery evidence for the 0.5/s rate; a workflow's started run is not a pass. The rate-0.5 gate runs are to be repeated on the revision that also contains the prune-gap fix, and their results will be recorded here.
