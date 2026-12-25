@@ -487,15 +487,15 @@ class PostgresEngine(Engine):
                     # completes, and that kill must bound a stall between the
                     # read and write phases exactly as it bounded the old
                     # statement-at-a-time path.
-                    con.execute('DELETE FROM windows WHERE key IN (SELECT key FROM windows '
-                                'WHERE start <= EXTRACT(EPOCH FROM clock_timestamp())::double precision - ? '
-                                'ORDER BY start LIMIT ?)', (window, CLEANUP_BUDGET))
+                    prune_windows = con.execute('DELETE FROM windows WHERE key IN (SELECT key FROM windows '
+                                                'WHERE start <= EXTRACT(EPOCH FROM clock_timestamp())::double precision - ? '
+                                                'ORDER BY start LIMIT ?)', (window, CLEANUP_BUDGET))
                     more_windows = con.execute('SELECT 1 FROM windows WHERE start <= '
                                                'EXTRACT(EPOCH FROM clock_timestamp())::double precision - ? '
                                                'LIMIT 1', (window,))
-                    con.execute('DELETE FROM observations WHERE id IN (SELECT id FROM observations '
-                                'WHERE expires <= EXTRACT(EPOCH FROM clock_timestamp())::double precision '
-                                'ORDER BY expires LIMIT ?)', (CLEANUP_BUDGET,))
+                    prune_observations = con.execute('DELETE FROM observations WHERE id IN (SELECT id FROM observations '
+                                                     'WHERE expires <= EXTRACT(EPOCH FROM clock_timestamp())::double precision '
+                                                     'ORDER BY expires LIMIT ?)', (CLEANUP_BUDGET,))
                     more_observations = con.execute('SELECT 1 FROM observations WHERE expires <= '
                                                     'EXTRACT(EPOCH FROM clock_timestamp())::double precision '
                                                     'LIMIT 1')
@@ -525,10 +525,18 @@ class PostgresEngine(Engine):
                             'WHERE id=?', (1,))
                 self._validate_begin(guard, row)
                 now = self._state_time()
-                if more_windows.fetchone() is not None:
+                # A row can expire between the prune DELETE and its probe
+                # (the delete itself takes milliseconds), so a surviving row
+                # alone never means the prune budget was exceeded: capacity
+                # is reported only when the delete actually hit the budget
+                # and rows still remain. A gap-born row is left for the next
+                # check, whose prune removes it.
+                if (prune_windows.rowcount >= CLEANUP_BUDGET and
+                        more_windows.fetchone() is not None):
                     self._finish(con, [])
                     return self._cleanup_busy()
-                cleanup_pending = more_observations.fetchone() is not None
+                cleanup_pending = (prune_observations.rowcount >= CLEANUP_BUDGET and
+                                   more_observations.fetchone() is not None)
                 if key_limits:
                     rows = {key: (start, count)
                             for key, start, count in charge_rows.fetchall()}

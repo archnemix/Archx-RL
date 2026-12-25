@@ -709,6 +709,51 @@ class DatabaseTests(unittest.TestCase):
         self.assertTrue(counts)
         self.assertTrue(all(count == 1 for count in counts))
 
+    def _seed_expired_windows(self, count):
+        with connect() as db:
+            for i in range(count):
+                db.execute('INSERT INTO archx_experimental_v1.windows(key,start,count) VALUES (%s,%s,1)',
+                           ('expired-seed-' + str(i), time.time() - 120))
+            db.commit()
+
+    def test_small_expired_backlog_is_pruned_without_capacity(self):
+        # Fewer expired rows than the prune budget: the check removes them
+        # all and proceeds instead of reporting a busy system.
+        self._seed_expired_windows(5)
+        self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
+        with connect() as db:
+            self.assertEqual(db.execute(
+                'SELECT count(*) FROM archx_experimental_v1.windows '
+                'WHERE start <= EXTRACT(EPOCH FROM clock_timestamp())::double precision - 60'
+            ).fetchone()[0], 0)
+
+    def test_prune_budget_boundary_reports_capacity_only_over_budget(self):
+        # Exactly the budget: everything is removed, the check proceeds.
+        self._seed_expired_windows(64)
+        self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
+        with connect() as db:
+            db.execute('DELETE FROM archx_experimental_v1.windows')
+            db.commit()
+        # One row over the budget: the prune hits its limit and rows remain.
+        self._seed_expired_windows(65)
+        self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'capacity_exceeded')
+
+    def test_row_expiring_after_prune_does_not_report_capacity(self):
+        # Regression: a row that becomes expired between the prune DELETE and
+        # its probe (the delete is neutralised here to reproduce that gap)
+        # must not be mistaken for an exceeded prune budget.
+        import postgres_engine
+        self._seed_expired_windows(5)
+        original = postgres_engine._Connection.execute
+
+        def gap_execute(self, sql, params=()):
+            if sql.startswith('DELETE FROM windows WHERE key IN'):
+                return original(self, "DELETE FROM windows WHERE key = '__gap_sentinel__'")
+            return original(self, sql, params)
+
+        with patch.object(postgres_engine._Connection, 'execute', gap_execute):
+            self.assertEqual(self.engine.check(BODY, PEER)['decision'], 'allow')
+
     def test_synthetic_wait_sampler_observes_held_guard_lock(self):
         from postgres_wait_sampler import WaitSampler, validate
         holder = connect()
