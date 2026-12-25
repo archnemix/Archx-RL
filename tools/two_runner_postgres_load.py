@@ -35,6 +35,7 @@ OVERRIDE = {'max_requests': 10000, 'history_seconds': 60}
 SETTINGS = policy(override=OVERRIDE)
 STAGE = 'startup'
 RATE_PER_NODE = 26
+# R.2 rerun trigger: unchanged behavior, record that a fresh two-runner sample is requested.
 CONNECTION_FAILURES = collections.Counter()
 LAST_MEASUREMENT = None
 CLIENT_DIAGNOSTICS = None
