@@ -128,6 +128,12 @@ jobs:
                   result.get('decisions'), result.get('completed'), result.get('scheduled'),
                   result.get('p95_seconds_including_queue'), result.get('recovery_seconds'),
                   result.get('lock_recovery_seconds')))
+              bins = result.get('non_allow_bins') or []
+              active = {str(i): c for i, c in enumerate(bins) if c}
+              if active:
+                  items = list(active.items())
+                  print("::error::non-allow workload seconds (second: count), first %d of %d: %s" % (
+                      min(24, len(items)), len(items), dict(items[:24])))
           except Exception as exc:
               print("::error::synthetic short-soak failed before producing results (%s)" % type(exc).__name__)
           PY

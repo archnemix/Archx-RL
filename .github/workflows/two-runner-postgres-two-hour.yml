@@ -3,6 +3,18 @@
 # password. The relay sees encrypted traffic and no real user data. A contact
 # containing the relay hostname and synthetic credentials is encrypted to the
 # second runner's ephemeral public key before upload. No production service.
+#
+# Offered load: 0.5 requests/s per runner (1/s combined). Measured database
+# round trips over this relay are 157-219 ms (twelve-probe min/median/max
+# 156/157/253 and 215/219/290 ms on two runner pairs), and one guarded check
+# needs three sequential round trips (read phase, guard lock with the
+# idle-kill re-arm, commit), so shared-guard capacity is about 1.5-2.1
+# checks/s. The previous 2/s-per-node setting offered 4/s against that
+# ceiling: every hosted run queued past the 2 s lock timeout and shed
+# storage_error with a queue-inclusive p95 of 8-9 s. At 1/s combined the
+# utilization is about 0.5-0.65, which keeps p95 under one second and the
+# lock waits under the timeout while still exercising the full relayed
+# path for two hours.
 name: Two-runner synthetic PostgreSQL two-hour low-load soak
 on:
   push:
@@ -85,7 +97,7 @@ jobs:
           set -eu
           umask 077
           mkdir "$RUNNER_TEMP/e2e-state" "$RUNNER_TEMP/e2e-public"
-          nohup python tools/two_runner_postgres_load.py source --seconds 7200 --rate-per-node 2 --output "$RUNNER_TEMP/first-workload.json" --directory "$RUNNER_TEMP/e2e-state" --cert "$RUNNER_TEMP/certificate.pem" --binary "$RUNNER_TEMP/cloudflared-linux-amd64" >"$RUNNER_TEMP/e2e-safe.log" 2>&1 &
+          nohup python tools/two_runner_postgres_load.py source --seconds 7200 --rate-per-node 0.5 --output "$RUNNER_TEMP/first-workload.json" --directory "$RUNNER_TEMP/e2e-state" --cert "$RUNNER_TEMP/certificate.pem" --binary "$RUNNER_TEMP/cloudflared-linux-amd64" >"$RUNNER_TEMP/e2e-safe.log" 2>&1 &
           for i in $(seq 1 140); do
             if [ -s "$RUNNER_TEMP/e2e-state/contact.json" ]; then break; fi
             if grep -q '^::error title=Two-runner synthetic load::' "$RUNNER_TEMP/e2e-safe.log"; then break; fi
@@ -219,7 +231,7 @@ jobs:
           set -eu
           umask 077
           openssl pkeyutl -decrypt -inkey "$RUNNER_TEMP/private.pem" -in "$RUNNER_TEMP/peer-contact/contact.enc" -out "$RUNNER_TEMP/contact.json" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 >/dev/null 2>&1
-          python tools/two_runner_postgres_load.py peer --seconds 7200 --rate-per-node 2 --output "$RUNNER_TEMP/two-runner-load-evidence.json" --contact "$RUNNER_TEMP/contact.json" --cert "$RUNNER_TEMP/peer-contact/certificate.pem" --binary "$RUNNER_TEMP/cloudflared-linux-amd64"
+          python tools/two_runner_postgres_load.py peer --seconds 7200 --rate-per-node 0.5 --output "$RUNNER_TEMP/two-runner-load-evidence.json" --contact "$RUNNER_TEMP/contact.json" --cert "$RUNNER_TEMP/peer-contact/certificate.pem" --binary "$RUNNER_TEMP/cloudflared-linux-amd64"
       - name: Retain bounded synthetic measurement evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -78,7 +78,7 @@ def run(seconds, rate):
             proc.start(); processes.append(proc)
         ports = [queue.get(timeout=30) for _ in processes]
         counts, latencies = collections.Counter(), []
-        completed_bins, allowed_bins = [], []
+        completed_bins, allowed_bins, non_allow_bins = [], [], []
         lock, slots = threading.Lock(), threading.BoundedSemaphore(256)
         started = time.monotonic()
         measurement_failures = []
@@ -92,9 +92,10 @@ def run(seconds, rate):
                     bucket = int(finished - started)
                     if bucket >= 8000: raise ValueError('workload exceeded measurement bound')
                     while len(completed_bins) <= bucket:
-                        completed_bins.append(0); allowed_bins.append(0)
+                        completed_bins.append(0); allowed_bins.append(0); non_allow_bins.append(0)
                     completed_bins[bucket] += 1
                     if result == 'allow': allowed_bins[bucket] += 1
+                    else: non_allow_bins[bucket] += 1
             finally:
                 slots.release()
         with ThreadPoolExecutor(max_workers=64) as pool:
@@ -150,6 +151,7 @@ def run(seconds, rate):
                 'wall_seconds': round(wall, 3), 'completed_per_second': round(completed / wall, 3),
                 'p95_seconds_including_queue': round(p95, 6) if p95 is not None else None,
                 'decisions': dict(counts), 'completed_bins': completed_bins, 'allowed_bins': allowed_bins,
+                'non_allow_bins': non_allow_bins,
                 'simulated_connection_outage': refused,
                 'after_outage': recovery, 'recovery_seconds': round(recovery_seconds, 3),
                 'connection_recovery_decisions': recovery_counts,

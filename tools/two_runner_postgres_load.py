@@ -123,9 +123,13 @@ def drive(port, seconds, parity, start_offset, rate=RATE_PER_NODE):
         finally:
             slots.release()
 
+    if type(rate) not in (int, float) or not math.isfinite(rate) or rate <= 0:
+        raise ValueError('invalid offered rate')
+    offered = int(round(seconds * rate))
+    if offered < 1: raise ValueError('offered rate too low for the requested duration')
     with ThreadPoolExecutor(max_workers=64) as pool:
         failures = []
-        for i in range(seconds * rate):
+        for i in range(offered):
             delay = started + i / rate - time.monotonic()
             if delay > 0: time.sleep(delay)
             submitted = time.monotonic()
@@ -143,7 +147,7 @@ def drive(port, seconds, parity, start_offset, rate=RATE_PER_NODE):
     wall = time.monotonic() - started
     latencies.sort()
     completed = sum(counts.values()) - counts['overload']
-    return {'scheduled': seconds * rate, 'completed': completed,
+    return {'scheduled': offered, 'completed': completed,
             'decisions': dict(counts), 'wall_seconds': round(wall, 3),
             'p95_seconds': round(latencies[min(len(latencies)-1, int(len(latencies)*.95))], 6) if latencies else None,
             'start_offset_seconds': start_offset,
@@ -482,8 +486,8 @@ def main():
     p = argparse.ArgumentParser(); sub = p.add_subparsers(dest='command', required=True)
     for cmd in ('source', 'peer', 'await-source'):
         q = sub.add_parser(cmd); q.add_argument('--seconds', type=int, required=True)
-        q.add_argument('--rate-per-node', type=int, default=RATE_PER_NODE,
-                       help='offered synthetic load per runner; not a production limit')
+        q.add_argument('--rate-per-node', type=float, default=RATE_PER_NODE,
+                       help='offered synthetic load per runner (fractional rates allowed); not a production limit')
         if cmd == 'source':
             q.add_argument('--directory', required=True); q.add_argument('--cert', required=True); q.add_argument('--binary', required=True)
             q.add_argument('--output', help='bounded first-runner workload evidence')

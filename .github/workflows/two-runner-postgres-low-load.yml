@@ -90,7 +90,7 @@ jobs:
           set -eu
           umask 077
           mkdir "$RUNNER_TEMP/e2e-state" "$RUNNER_TEMP/e2e-public"
-          nohup python tools/two_runner_postgres_load.py source --seconds 70 --rate-per-node 2 --output "$RUNNER_TEMP/first-workload.json" --directory "$RUNNER_TEMP/e2e-state" --cert "$RUNNER_TEMP/certificate.pem" --binary "$RUNNER_TEMP/cloudflared-linux-amd64" >"$RUNNER_TEMP/e2e-safe.log" 2>&1 &
+          nohup python tools/two_runner_postgres_load.py source --seconds 70 --rate-per-node 0.5 --output "$RUNNER_TEMP/first-workload.json" --directory "$RUNNER_TEMP/e2e-state" --cert "$RUNNER_TEMP/certificate.pem" --binary "$RUNNER_TEMP/cloudflared-linux-amd64" >"$RUNNER_TEMP/e2e-safe.log" 2>&1 &
           for i in $(seq 1 140); do
             if [ -s "$RUNNER_TEMP/e2e-state/contact.json" ]; then break; fi
             if grep -q '^::error title=Two-runner synthetic load::' "$RUNNER_TEMP/e2e-safe.log"; then break; fi
@@ -225,7 +225,7 @@ jobs:
           set -eu
           umask 077
           openssl pkeyutl -decrypt -inkey "$RUNNER_TEMP/private.pem" -in "$RUNNER_TEMP/peer-contact/contact.enc" -out "$RUNNER_TEMP/contact.json" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 >/dev/null 2>&1
-          python tools/two_runner_postgres_load.py peer --seconds 70 --rate-per-node 2 --output "$RUNNER_TEMP/two-runner-load-evidence.json" --contact "$RUNNER_TEMP/contact.json" --cert "$RUNNER_TEMP/peer-contact/certificate.pem" --binary "$RUNNER_TEMP/cloudflared-linux-amd64"
+          python tools/two_runner_postgres_load.py peer --seconds 70 --rate-per-node 0.5 --output "$RUNNER_TEMP/two-runner-load-evidence.json" --contact "$RUNNER_TEMP/contact.json" --cert "$RUNNER_TEMP/peer-contact/certificate.pem" --binary "$RUNNER_TEMP/cloudflared-linux-amd64"
       - name: Retain bounded synthetic measurement evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
